@@ -16,6 +16,7 @@ const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл
 
 const S = {
   page: "overview", period: "month", back: 0, sum: null, cur: "₾", cats: [], today: null,
+  view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
   hist: {q: "", kind: "", category: "", items: [], more: false, loading: false}, currencies: null,
 };
 
@@ -27,7 +28,10 @@ function el(tag, cls, text) {
   return e;
 }
 const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: Math.abs(n) < 1 ? 8 : 2});
-const money = n => fmt(n) + " " + S.cur;
+/* display currency: all sums are stored in the base currency and only *shown* converted */
+const V = n => n / S.view.rate;
+const vsym = () => S.view.code === "GEL" ? S.cur : S.view.symbol;
+const money = n => fmt(V(n)) + " " + vsym();
 const color = c => COLORS[c] || "#94a3b8";
 const haptic = t => { try { if (tg && tg.HapticFeedback) t === "tap" ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
 
@@ -261,7 +265,7 @@ function donut(cats, total) {
     ring.setAttribute("stroke-dashoffset", -cum); svg.append(ring); cum += p;
   }
   const box = el("div", "donut"); box.append(svg);
-  const mid = el("div", "center"); mid.append(el("b", "", fmt(total)), el("span", "", S.cur)); box.append(mid);
+  const mid = el("div", "center"); mid.append(el("b", "", fmt(V(total))), el("span", "", vsym())); box.append(mid);
   return box;
 }
 function seriesCaption(period, key) {
@@ -272,10 +276,11 @@ function seriesCaption(period, key) {
 function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
+  const vb = el("button", "viewcur", vsym() + " ▾"); vb.onclick = openViewPicker; hero.append(vb);
   hero.append(el("div", "muted", "Расходы"), el("div", "big", "−" + money(s.expense)));
   const sub = el("div", "sub"); const bal = s.income - s.expense;
-  const inc = el("span", "", "Доходы "); inc.append(Object.assign(el("b", "pos", "+" + fmt(s.income))));
-  const bl = el("span", "", "Баланс "); bl.append(el("b", bal >= 0 ? "pos" : "neg", (bal >= 0 ? "+" : "−") + fmt(Math.abs(bal))));
+  const inc = el("span", "", "Доходы "); inc.append(Object.assign(el("b", "pos", "+" + fmt(V(s.income)))));
+  const bl = el("span", "", "Баланс "); bl.append(el("b", bal >= 0 ? "pos" : "neg", (bal >= 0 ? "+" : "−") + fmt(V(Math.abs(bal)))));
   sub.append(inc, bl); hero.append(sub);
   if (s.prev && s.prev.expense > 0 && s.expense > 0) {
     const pct = (s.expense - s.prev.expense) / s.prev.expense * 100;
@@ -288,10 +293,7 @@ function renderOverview(s, recent) {
   const chips = el("div", "chips");
   if (s.avg_per_day) chips.append(el("span", "chip", "≈ " + money(Math.round(s.avg_per_day)) + " в день"));
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
-  if (s.savings_total || s.saved) {
-    const pg = el("button", "chip", "🐷 В копилке: " + money(s.savings_total)); pg.style.border = "0";
-    pg.onclick = () => setPage("piggy"); chips.append(pg);
-  }
+  if (S.view.code !== "GEL") chips.append(el("span", "chip", "1 " + S.view.symbol + " = " + fmt(S.view.rate) + " " + S.cur + " · " + S.view.source));
   if (chips.children.length) hero.append(chips);
   root.append(hero);
 
@@ -310,7 +312,7 @@ function renderOverview(s, recent) {
     const row = el("div", "donut-row"), legend = el("div", "legend");
     for (const c of s.categories) {
       const l = el("button", "leg"), dot = el("span", "dot"); dot.style.background = color(c.name);
-      l.append(dot, el("span", "n", c.name), el("span", "v", Math.round(c.share * 100) + "% · " + fmt(c.amount)));
+      l.append(dot, el("span", "n", c.name), el("span", "v", Math.round(c.share * 100) + "% · " + fmt(V(c.amount))));
       l.onclick = () => { S.hist.category = c.name; S.hist.kind = "expense"; setPage("history"); };
       legend.append(l);
     }
@@ -391,6 +393,35 @@ function renderHistory() {
 let qTimer;
 $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
 
+/* ---------- display currency ---------- */
+async function setView(code) {
+  if (code === "GEL") S.view = {code, symbol: S.cur, rate: 1, source: ""};
+  else {
+    const r = await api("/api/rate?code=" + code);
+    const c = ((await ensureCurrencies()).find(x => x.code === code) || {});
+    S.view = {code, symbol: c.symbol || code, rate: r.rate, source: r.source};
+  }
+  localStorage.setItem("viewCur", code); S.lastKey = null;
+}
+function openViewPicker() {
+  openSheet(async sh => {
+    sh.append(el("h3", "", "Показывать суммы в"));
+    sh.append(el("div", "hint", "Записи хранятся в " + S.cur + ", здесь они только пересчитываются по сегодняшнему курсу."));
+    const list = [{code: "GEL", symbol: S.cur}, ...(await ensureCurrencies()).filter(c => ["USD", "EUR", "GBP", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN"].includes(c.code))];
+    const box = el("div", "cats");
+    for (const c of list) {
+      const b = el("button", c.code === S.view.code ? "on" : ""); b.type = "button";
+      b.append(el("span", "", c.symbol), el("span", "", c.code));
+      b.onclick = async () => {
+        try { await setView(c.code); closeSheet(); haptic("success"); refresh(); }
+        catch (e) { toast("Не удалось получить курс"); }
+      };
+      box.append(b);
+    }
+    sh.append(box);
+  });
+}
+
 /* ---------- piggy bank ---------- */
 async function loadPiggy(quiet) {
   try {
@@ -413,12 +444,12 @@ async function loadPiggy(quiet) {
       for (const h of foreign) {
         const row = el("div", "rec"), main = el("div", "main");
         main.append(el("div", "d", h.symbol + " " + fmt(h.qty) + " " + h.code),
-          el("div", "m", h.rate ? "курс " + fmt(Math.round(h.rate * 10000) / 10000) + " " + S.cur + " · " + h.source + " · вложено " + fmt(h.cost)
+          el("div", "m", h.rate ? "курс " + fmt(Math.round(h.rate * 10000) / 10000) + " " + S.cur + " · " + h.source + " · вложено " + fmt(V(h.cost))
                                : "курс сейчас недоступен · вложено " + money(h.cost)));
         const right = el("div", "a"); right.style.textAlign = "right";
         if (h.value != null) {
           right.append(document.createTextNode(money(h.value)));
-          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + fmt(Math.abs(h.pnl)) + " " + S.cur);
+          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + fmt(V(Math.abs(h.pnl))) + " " + vsym());
           p.style.fontSize = "12px"; right.append(p);
         } else right.textContent = "—";
         row.append(el("div", "ico", h.crypto ? "🪙" : "💵"), main, right); hc.append(row);
@@ -442,7 +473,7 @@ function renderLimits(s) {
   if (!s.budgets.length) card.append(el("div", "empty", "Лимитов пока нет. Задайте лимит на категорию, и я предупрежу, когда он будет близко."));
   for (const b of s.budgets) {
     const ratio = b.spent / b.limit, row = el("button", "lim"), top = el("div", "top2");
-    top.append(el("span", "", (ICONS[b.category] || "") + " " + b.category), el("span", "", fmt(b.spent) + " из " + money(b.limit)));
+    top.append(el("span", "", (ICONS[b.category] || "") + " " + b.category), el("span", "", fmt(V(b.spent)) + " из " + money(b.limit)));
     const tr = el("div", "track"), f = el("div", "fill" + (ratio >= 1 ? " over" : ratio >= .8 ? " warn" : ""));
     f.style.width = Math.min(100, ratio * 100) + "%"; tr.append(f);
     const left = b.limit - b.spent;
@@ -491,7 +522,9 @@ async function renderMore() {
   const r2 = el("div", "row"); r2.append(el("span", "", "Валюта"), el("span", "muted", st.currency));
   const lim = el("button", "linkrow"); lim.append(el("span", "", "🎯 Лимиты по категориям"), el("span", "muted", "›"));
   lim.onclick = () => setPage("limits");
-  card.append(r1, r2, lim); root.append(card);
+  const vrow = el("button", "linkrow"); vrow.append(el("span", "", "Показывать суммы в"), el("span", "muted", vsym() + " ›"));
+  vrow.onclick = openViewPicker;
+  card.append(r1, r2, vrow, lim); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
@@ -565,4 +598,7 @@ if (tg && tg.onEvent) tg.onEvent("activated", autoRefresh);
 setInterval(autoRefresh, 15000);
 
 renderHeader();
-refresh();
+(async () => {  // restore the display currency chosen last time (needs the base symbol first)
+  if (S.view.code !== "GEL") { try { await setView(S.view.code); } catch (e) { S.view = {code: "GEL", symbol: "", rate: 1, source: ""}; } }
+  refresh();
+})();

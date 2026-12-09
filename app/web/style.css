@@ -155,3 +155,6 @@ input, select { font: inherit; color: var(--text); }
 .rate-row { display: flex; gap: 10px; }
 .rate-row .field { flex: 1; }
 a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; color: var(--text); padding: 14px 16px; font-size: 15px; text-align: left; }
+
+.hero { position: relative; }
+.viewcur { position: absolute; top: 12px; right: 12px; border: 0; background: var(--bg); color: var(--text); border-radius: 16px; padding: 5px 11px; font-size: 13px; font-weight: 600; }
