@@ -34,7 +34,4 @@ jobs:
           script_stop: true
           script: |
             cd "${{ secrets.DEPLOY_PATH }}"
-            git rev-parse HEAD > .previous_commit
-            git pull --ff-only origin main
-            docker compose up -d --build
-            docker compose ps
+            bash deploy/deploy.sh

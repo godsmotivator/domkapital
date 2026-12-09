@@ -1,0 +1,15 @@
+[Unit]
+Description=Domkapital Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/domkapital
+EnvironmentFile=%h/domkapital/.env
+ExecStart=%h/domkapital/.venv/bin/python -m app
+Restart=always
+RestartSec=5
+MemoryMax=300M
+
+[Install]
+WantedBy=default.target

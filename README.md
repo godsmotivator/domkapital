@@ -21,7 +21,7 @@ pip install -r requirements-dev.txt && pytest
 ```
 
 ## Автодеплой (GitHub Actions)
-Push в `main` → тесты → SSH на сервер → `git pull --ff-only` → `docker compose up -d --build`.
+Push в `main` → тесты → SSH на сервер → `git pull --ff-only` → `deploy/deploy.sh` (обновляет зависимости и перезапускает службу `domkapital`).
 
 Секреты репозитория (Settings → Secrets and variables → Actions):
 `SSH_HOST`, `SSH_PORT` (обычно 22), `SSH_USER`, `SSH_PRIVATE_KEY`, `DEPLOY_PATH` (папка проекта на сервере).
@@ -32,6 +32,10 @@ Push в `main` → тесты → SSH на сервер → `git pull --ff-only`
 3. Содержимое `domkapital_deploy` (приватный) → секрет `SSH_PRIVATE_KEY`. Файлы ключа в репозиторий не добавлять.
 4. Для `git pull` на сервере репозиторий приватный? Добавьте read-only Deploy key (Settings → Deploy keys) с отдельным ключом сервера.
 
+## Запуск на сервере без Docker
+Бот работает как systemd-служба пользователя `domkapital` (`deploy/domkapital.service`), папка `~/domkapital`.
+Нужен один раз от root: `loginctl enable-linger domkapital`.
+Логи: `journalctl --user -u domkapital -f` (с `export XDG_RUNTIME_DIR=/run/user/$(id -u)`).
+
 ## Откат
-`.previous_commit` на сервере хранит предыдущий коммит:
-`git reset --hard $(cat .previous_commit) && docker compose up -d --build`
+`.previous_commit` хранит коммит, который был до последнего деплоя: `bash deploy/rollback.sh`.
