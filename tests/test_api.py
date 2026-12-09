@@ -247,3 +247,26 @@ async def test_rate_service_prefers_nbg_then_falls_back():
         raise httpx.ConnectError("offline")
     dead = RateService("GEL", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(down)))
     assert await dead.get("USD") is None
+
+
+async def test_date_amount_filters_totals_and_clear_restore(client):
+    c, db = client
+    for text in ["кофе 5", "обед 50", "такси 20", "+1000 зарплата"]:
+        await c.post("/api/records", headers=H(), json={"text": text})
+    today = (await (await c.get("/api/summary?period=day", headers=H())).json())["today"]
+    j = await (await c.get(f"/api/records?from={today}&to={today}&min=10&max=60", headers=H())).json()
+    assert sorted(r["description"] for r in j["records"]) == ["обед", "такси"]
+    assert j["totals"]["count"] == 2 and j["totals"]["expense"] == 70
+    assert (await c.get("/api/records?from=2026-12-31&to=2026-01-01", headers=H())).status == 400
+    assert (await (await c.get("/api/records?from=2000-01-01&to=2000-01-02", headers=H())).json())["records"] == []
+    # a range in the past clears nothing, a dry run changes nothing
+    r = await (await c.post("/api/clear", headers=H(), json={"from": "2000-01-01", "to": "2000-01-02"})).json()
+    assert r["count"] == 0 and r["batch"] is None
+    r = await (await c.post("/api/clear", headers=H(), json={"dry_run": True})).json()
+    assert r["count"] == 4 and r["batch"] is None and len(await db.last(5, 10)) == 4
+    # real clear of everything, then undo
+    r = await (await c.post("/api/clear", headers=H(), json={})).json()
+    assert r["count"] == 4 and r["batch"] and await db.last(5, 10) == []
+    assert (await (await c.post("/api/restore", headers=H(), json={"batch": r["batch"]})).json())["restored"] == 4
+    assert len(await db.last(5, 10)) == 4
+    assert (await c.post("/api/restore", headers=H(), json={"batch": r["batch"]})).status == 404  # only once

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -24,6 +25,19 @@ CREATE TABLE IF NOT EXISTS expenses (
     rate REAL
 );
 CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses(user_id, created_at);
+CREATE TABLE IF NOT EXISTS trash (
+    batch TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    currency TEXT,
+    orig_amount REAL,
+    rate REAL
+);
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY,
     tz TEXT
@@ -71,6 +85,8 @@ class Database:
         for col, typ in (("currency", "TEXT"), ("orig_amount", "REAL"), ("rate", "REAL")):
             if col not in cols:
                 await self._conn.execute(f"ALTER TABLE expenses ADD COLUMN {col} {typ}")
+        limit = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
+        await self._conn.execute("DELETE FROM trash WHERE deleted_at<?", (limit,))  # cleared history is kept 30 days
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -191,10 +207,11 @@ class Database:
         return {c: float(a) for c, a in await cur.fetchall()}
 
     # --- Mini App queries ------------------------------------------------------
-    async def search(self, user_id: int, *, q: str = "", kind: str | None = None, category: str | None = None,
-                     since: str = "0001-01-01", until: str = "9999-12-31", limit: int = 30,
-                     offset: int = 0) -> list[Row]:
-        sql = [f"SELECT {_COLS} FROM expenses WHERE user_id=? AND created_at>=? AND created_at<?"]
+    @staticmethod
+    def _where(user_id: int, *, q: str = "", kind: str | None = None, category: str | None = None,
+               since: str = "0001-01-01", until: str = "9999-12-31", min_amount: float | None = None,
+               max_amount: float | None = None) -> tuple[str, list]:
+        sql = ["WHERE user_id=? AND created_at>=? AND created_at<?"]
         args: list = [user_id, since, until]
         if kind == "saving":  # the piggy bank view: deposits and withdrawals
             sql.append("AND kind IN ('saving','unsave')")
@@ -202,14 +219,58 @@ class Database:
             sql.append("AND kind=?"); args.append(kind)
         if category:
             sql.append("AND category=?"); args.append(category)
+        if min_amount is not None:
+            sql.append("AND amount>=?"); args.append(min_amount)
+        if max_amount is not None:
+            sql.append("AND amount<=?"); args.append(max_amount)
         if q:
             esc = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             sql.append("AND (description LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')")
             args += [f"%{esc}%", f"%{esc}%"]
-        sql.append("ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
-        args += [limit, offset]
-        cur = await self.conn.execute(" ".join(sql), args)
+        return " ".join(sql), args
+
+    async def search(self, user_id: int, *, limit: int = 30, offset: int = 0, **filters) -> list[Row]:
+        where, args = self._where(user_id, **filters)
+        cur = await self.conn.execute(
+            f"SELECT {_COLS} FROM expenses {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*args, limit, offset])
         return [Row(*r) for r in await cur.fetchall()]
+
+    async def filtered_totals(self, user_id: int, **filters) -> dict:
+        """Count and money totals of everything the filters match (for the bar above the history list)."""
+        where, args = self._where(user_id, **filters)
+        cur = await self.conn.execute(f"SELECT kind, COUNT(*), SUM(amount) FROM expenses {where} GROUP BY kind", args)
+        out = {"count": 0, "expense": 0.0, "income": 0.0, "saving": 0.0, "unsave": 0.0}
+        for k, n, a in await cur.fetchall():
+            out["count"] += int(n); out[k] = float(a)
+        return out
+
+    # --- clearing history (kept in the trash for 30 days so it can be undone) --------
+    async def clear(self, user_id: int, since: str = "0001-01-01", until: str = "9999-12-31",
+                    dry_run: bool = False) -> dict:
+        where, args = self._where(user_id, since=since, until=until)
+        info = await self.filtered_totals(user_id, since=since, until=until)
+        if dry_run or not info["count"]:
+            return {**info, "batch": None}
+        batch = uuid.uuid4().hex
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        await self.conn.execute(
+            "INSERT INTO trash(batch, deleted_at, user_id, amount, description, category, created_at, kind, "
+            f"currency, orig_amount, rate) SELECT ?, ?, user_id, amount, description, category, created_at, kind, "
+            f"currency, orig_amount, rate FROM expenses {where}", [batch, now, *args])
+        await self.conn.execute(f"DELETE FROM expenses {where}", args)
+        await self.conn.commit()
+        return {**info, "batch": batch}
+
+    async def restore(self, user_id: int, batch: str) -> int:
+        cur = await self.conn.execute(
+            "INSERT INTO expenses(user_id, amount, description, category, created_at, kind, currency, orig_amount, rate) "
+            "SELECT user_id, amount, description, category, created_at, kind, currency, orig_amount, rate "
+            "FROM trash WHERE batch=? AND user_id=? ORDER BY created_at", (batch, user_id))
+        n = cur.rowcount
+        await self.conn.execute("DELETE FROM trash WHERE batch=? AND user_id=?", (batch, user_id))
+        await self.conn.commit()
+        return max(n, 0)
 
     async def rows_in_range(self, user_id: int, since: str, until: str, kind: str = "expense") -> list[tuple[str, float]]:
         cur = await self.conn.execute(
@@ -245,10 +306,11 @@ class Database:
         return cur.rowcount > 0
 
     # --- export --------------------------------------------------------------
-    async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc) -> bytes:
+    async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc, since: str = "0001-01-01",
+                         until: str = "9999-12-31") -> bytes:
         cur = await self.conn.execute(
             "SELECT created_at, kind, amount, category, description, currency, orig_amount, rate FROM expenses "
-            "WHERE user_id=? ORDER BY created_at, id", (user_id,))
+            "WHERE user_id=? AND created_at>=? AND created_at<? ORDER BY created_at, id", (user_id, since, until))
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate"])

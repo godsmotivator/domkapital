@@ -158,3 +158,15 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 
 .hero { position: relative; }
 .viewcur { position: absolute; top: 12px; right: 12px; border: 0; background: var(--bg); color: var(--text); border-radius: 16px; padding: 5px 11px; font-size: 13px; font-weight: 600; }
+
+.adv { background: var(--card); border-radius: 14px; padding: 12px; margin: 8px 0; }
+.adv .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.adv .field { margin-bottom: 8px; }
+.adv .quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.adv .quick button, .filters button.flt { border: 0; background: var(--bg); color: var(--text); border-radius: 16px; padding: 6px 12px; font-size: 13px; }
+.adv .actions { display: flex; gap: 8px; }
+.adv .actions button { flex: 1; border: 0; border-radius: 10px; padding: 9px; background: var(--bg); color: var(--text); font-size: 13px; }
+.filters button.flt.on { background: var(--accent); color: #fff; }
+.hbar { color: var(--hint); font-size: 13px; margin: 6px 4px 2px; }
+.hbar b { color: var(--text); font-weight: 600; }
+.danger-note { background: #ef444422; color: var(--text); border-radius: 12px; padding: 12px; margin: 10px 0; font-size: 14px; }

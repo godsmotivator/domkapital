@@ -17,7 +17,7 @@ const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл
 const S = {
   page: "overview", period: "month", back: 0, sum: null, cur: "₾", cats: [], today: null,
   view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
-  hist: {q: "", kind: "", category: "", items: [], more: false, loading: false}, currencies: null,
+  hist: {q: "", kind: "", category: "", from: "", to: "", min: "", max: "", adv: false, totals: null, items: [], more: false, loading: false}, currencies: null,
 };
 
 const $ = id => document.getElementById(id);
@@ -151,6 +151,14 @@ function openEdit(r) {
       try { await send("PATCH", "/api/records/" + r.id, body); haptic("success"); closeSheet(); toast("Сохранено"); refresh(true); }
       catch (e) { toast("Не получилось сохранить"); }
     };
+    const again = el("button", "btn ghost", "🔁 Повторить сегодня");
+    again.onclick = async () => {
+      try {
+        await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency, rate: r.rate,
+          description: r.description, category: r.category, kind: r.kind, date: S.today});
+        closeSheet(); haptic("success"); toast("Запись повторена"); refresh(true);
+      } catch (e) { toast("Не получилось повторить"); }
+    };
     const del = el("button", "btn danger", "Удалить запись");
     del.onclick = async () => {
       try {
@@ -163,7 +171,7 @@ function openEdit(r) {
         });
       } catch (e) { toast("Не получилось удалить"); }
     };
-    sh.append(save, del);
+    sh.append(save, again, del);
   });
 }
 
@@ -355,6 +363,38 @@ function renderFilters() {
   for (const c of [...S.cats, ...EXTRA]) sel.append(new Option(c, c));
   sel.value = S.hist.category; sel.onchange = () => { S.hist.category = sel.value; loadHistory(true); };
   f.append(sel);
+  const h = S.hist, active = [h.from, h.to, h.min, h.max].some(Boolean);
+  const tb = el("button", "flt" + (active || h.adv ? " on" : ""), "📅 Даты и сумма" + (active ? " •" : ""));
+  tb.onclick = () => { h.adv = !h.adv; renderFilters(); };
+  f.append(tb);
+  renderAdv();
+}
+const shiftDay = (iso, d) => { const x = new Date(iso + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
+function renderAdv() {
+  const box = $("adv"), h = S.hist; box.replaceChildren();
+  if (!h.adv) return;
+  const panel = el("div", "adv");
+  const from = input("date", h.from), to = input("date", h.to);
+  const min = input("text", h.min, {inputMode: "decimal", placeholder: "от"}), max = input("text", h.max, {inputMode: "decimal", placeholder: "до"});
+  const apply = () => { h.from = from.value; h.to = to.value; h.min = min.value.trim(); h.max = max.value.trim(); renderFilters(); loadHistory(true); };
+  const quick = el("div", "quick"), t = S.today || new Date().toISOString().slice(0, 10);
+  for (const [label, a, b] of [["Сегодня", t, t], ["Вчера", shiftDay(t, -1), shiftDay(t, -1)], ["7 дней", shiftDay(t, -6), t],
+      ["30 дней", shiftDay(t, -29), t], ["Этот месяц", t.slice(0, 8) + "01", t]]) {
+    const b2 = el("button", "", label); b2.type = "button";
+    b2.onclick = () => { from.value = a; to.value = b; apply(); }; quick.append(b2);
+  }
+  panel.append(quick);
+  const row = el("div", "two"); row.append(field("С даты", from), field("По дату", to)); panel.append(row);
+  const row2 = el("div", "two"); row2.append(field("Сумма от, " + S.cur, min), field("Сумма до", max)); panel.append(row2);
+  const acts = el("div", "actions");
+  const ok = el("button", "", "Применить"), reset = el("button", "", "Сбросить"), csv = el("button", "", "📤 CSV");
+  ok.onclick = apply;
+  reset.onclick = () => { h.from = h.to = h.min = h.max = ""; renderFilters(); loadHistory(true); };
+  csv.onclick = async () => {
+    try { await send("POST", "/api/export", {from: from.value, to: to.value}); toast("Файл за период отправлен в чат с ботом"); }
+    catch (e) { toast("Не получилось отправить"); }
+  };
+  acts.append(ok, reset, csv); panel.append(acts); box.append(panel);
 }
 
 async function loadHistory(reset, keep) {
@@ -362,21 +402,33 @@ async function loadHistory(reset, keep) {
   const limit = reset && keep ? Math.min(100, Math.max(30, h.items.length)) : 30;
   const p = new URLSearchParams({period: S.period, back: S.back, limit, skip: reset ? 0 : h.items.length});
   if (h.q) p.set("q", h.q); if (h.kind) p.set("kind", h.kind); if (h.category) p.set("category", h.category);
+  if (h.from) p.set("from", h.from); if (h.to) p.set("to", h.to);
+  if (num(h.min) >= 0) p.set("min", num(h.min)); if (num(h.max) >= 0) p.set("max", num(h.max));
   try {
     const r = await api("/api/records?" + p);
     S.today = r.today || S.today;
     const items = (reset ? [] : h.items).concat(r.records);
-    const sig = JSON.stringify([items, r.has_more]);
-    h.items = items; h.more = r.has_more;
+    const sig = JSON.stringify([items, r.has_more, r.totals]);
+    h.items = items; h.more = r.has_more; h.totals = r.totals;
     if (keep && sig === h.sig) return;
     h.sig = sig; renderHistory();
-  } catch (e) { if (e.status === 401) fatal(e); else if (!keep) toast("Не удалось загрузить записи"); }
+  } catch (e) { if (e.status === 401) fatal(e); else if (!keep) toast(e.message === "bad_date" ? "Дата «с» позже даты «по»" : "Не удалось загрузить записи"); }
   finally { h.loading = false; }
 }
 
+function renderBar() {
+  const bar = $("hbar"), t = S.hist.totals; bar.replaceChildren();
+  if (!t || !t.count) return;
+  const parts = [el("span", "", "Найдено: "), el("b", "", String(t.count))];
+  const add = (label, v, cls) => { if (v) { parts.push(document.createTextNode(" · " + label + " ")); const b = el("b", cls || "", money(v)); parts.push(b); } };
+  add("расходы", t.expense); add("доходы", t.income, "pos"); add("в копилку", t.saving - t.unsave);
+  bar.append(...parts);
+}
+
 function renderHistory() {
+  renderBar();
   const box = $("hist"); box.replaceChildren(); const h = S.hist;
-  if (!h.items.length) { box.append(el("div", "empty", h.q || h.kind || h.category ? "Ничего не найдено" : "Записей за этот период нет")); return; }
+  if (!h.items.length) { box.append(el("div", "empty", h.q || h.kind || h.category || h.from || h.to || h.min || h.max ? "Ничего не найдено" : "Записей за этот период нет")); return; }
   let day = null, card = null, sum = 0, sumEl = null;
   for (const r of h.items) {
     if (r.date !== day) {
@@ -510,6 +562,49 @@ function openLimit(category, current, freeCats) {
   });
 }
 
+/* ---------- clear history ---------- */
+function openClear() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Очистить историю"));
+    sh.append(el("div", "hint", "Выберите период. Пустые даты — без ограничения. Если оставить обе пустыми, удалится вся история."));
+    const t = S.today || new Date().toISOString().slice(0, 10);
+    const from = input("date", ""), to = input("date", "");
+    const quick = el("div", "adv"), q = el("div", "quick");
+    for (const [label, a, b] of [["Всё время", "", ""], ["Сегодня", t, t], ["7 дней", shiftDay(t, -6), t], ["Этот месяц", t.slice(0, 8) + "01", t],
+        ["Старше 30 дней", "", shiftDay(t, -30)], ["Старше года", "", shiftDay(t, -365)]]) {
+      const b2 = el("button", "", label); b2.type = "button"; b2.onclick = () => { from.value = a; to.value = b; check(); }; q.append(b2);
+    }
+    quick.append(q); sh.append(quick);
+    const row = el("div", "rate-row"); row.append(field("С даты", from), field("По дату", to)); sh.append(row);
+    const info = el("div", "danger-note"); info.textContent = "Нажмите «Проверить», чтобы увидеть, что будет удалено.";
+    const go = el("button", "btn danger", "Проверить"); let counted = false;
+    async function check() {
+      counted = false; go.textContent = "Проверить"; info.textContent = "…";
+      try {
+        const r = await send("POST", "/api/clear", {from: from.value, to: to.value, dry_run: true});
+        if (!r.count) { info.textContent = "За этот период записей нет."; return; }
+        info.textContent = "Будет удалено записей: " + r.count + " (расходы " + money(r.expense) + ", доходы " + money(r.income) + (r.saving || r.unsave ? ", копилка " + money(r.saving - r.unsave) : "") + ").";
+        counted = r.count; go.textContent = "Удалить " + r.count + " зап.";
+      } catch (e) { info.textContent = e.message === "bad_date" ? "Дата «с» позже даты «по»." : "Не получилось проверить."; }
+    }
+    from.onchange = to.onchange = check;
+    go.onclick = async () => {
+      if (!counted) return check();
+      go.disabled = true;
+      try {
+        const r = await send("POST", "/api/clear", {from: from.value, to: to.value});
+        closeSheet(); haptic("success"); S.hist.items = []; refresh(true);
+        toast("Удалено записей: " + r.count, "Отменить", async () => {
+          try { await send("POST", "/api/restore", {batch: r.batch}); toast("Записи возвращены"); refresh(true); }
+          catch (e) { toast("Не удалось вернуть"); }
+        });
+      } catch (e) { toast("Не получилось удалить"); } finally { go.disabled = false; }
+    };
+    sh.append(info, go);
+    sh.append(el("div", "hint", "Удалённое можно вернуть кнопкой «Отменить» сразу после очистки."));
+  });
+}
+
 /* ---------- more ---------- */
 async function renderMore() {
   const root = $("page-more"); root.replaceChildren(el("div", "skeleton"));
@@ -529,6 +624,7 @@ async function renderMore() {
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
   root.append(exp);
+  const clr = el("button", "btn danger", "🗑 Очистить историю"); clr.style.marginTop = "8px"; clr.onclick = openClear; root.append(clr);
   if (tg) { const c = el("button", "btn ghost", "Закрыть приложение"); c.onclick = () => tg.close(); root.append(c); }
   root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере. Через чат можно писать «кофе 8» или отправлять голосовые."));
 }
@@ -538,7 +634,7 @@ function renderHeader() {
   const seg = $("periods"); seg.replaceChildren();
   for (const [k, v] of Object.entries(PERIODS)) {
     const b = el("button", k === S.period ? "on" : "", v);
-    b.onclick = () => { if (S.period === k) return; S.period = k; S.back = 0; haptic("tap"); refresh(); };
+    b.onclick = () => { if (S.period === k) return; S.period = k; S.back = 0; S.hist.from = S.hist.to = ""; haptic("tap"); refresh(); };
     seg.append(b);
   }
   $("pnav").hidden = S.period === "all";

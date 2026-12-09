@@ -151,6 +151,26 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return None
         return datetime.combine(d, t, tzinfo=tz).astimezone(timezone.utc)
 
+    def day_range(tz, date_from, date_to) -> tuple[str, str] | None:
+        """Local dates (inclusive) -> UTC [since, until). Empty = open end. None = malformed or reversed."""
+        since, until = "0001-01-01", "9999-12-31"
+        try:
+            if date_from:
+                since = datetime.combine(date_cls.fromisoformat(str(date_from)), time_cls(0, 0), tzinfo=tz)                     .astimezone(timezone.utc).isoformat(timespec="seconds")
+            if date_to:
+                until = datetime.combine(date_cls.fromisoformat(str(date_to)) + timedelta(days=1), time_cls(0, 0),
+                                         tzinfo=tz).astimezone(timezone.utc).isoformat(timespec="seconds")
+        except ValueError:
+            return None
+        return (since, until) if since < until else None
+
+    def float_param(request: web.Request, name: str) -> float | None:
+        try:
+            v = float(request.query[name])
+            return v if 0 <= v < 1e12 else None
+        except (KeyError, ValueError):
+            return None
+
     # ---- overview -------------------------------------------------------------
     @routes.get("/api/summary")
     async def summary(request: web.Request):
@@ -207,15 +227,23 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         category = request.query.get("category")
         period = request.query.get("period", "all")
         since, until = "0001-01-01", "9999-12-31"
-        if period in APP_PERIODS and period != "all":
+        custom = request.query.get("from") or request.query.get("to")
+        if custom:  # own dates win over the period selector
+            rng = day_range(tz, request.query.get("from"), request.query.get("to"))
+            if rng is None:
+                return web.json_response({"error": "bad_date"}, status=400)
+            since, until = rng
+        elif period in APP_PERIODS and period != "all":
             since, until, _ = period_range(period, datetime.now(timezone.utc), tz,
                                            -int_param(request, "back", 0, 0, 1200))
         limit = int_param(request, "limit", 30, 1, 100)
-        rows = await db.search(
-            uid, q=request.query.get("q", "").strip()[:100], kind=kind if kind in ("expense", "income", "saving") else None,
-            category=category if category in VALID_CATEGORIES else None, since=since, until=until,
-            limit=limit + 1, offset=int_param(request, "skip", 0, 0, 100000))
+        flt = dict(q=request.query.get("q", "").strip()[:100],
+                   kind=kind if kind in ("expense", "income", "saving") else None,
+                   category=category if category in VALID_CATEGORIES else None, since=since, until=until,
+                   min_amount=float_param(request, "min"), max_amount=float_param(request, "max"))
+        rows = await db.search(uid, limit=limit + 1, offset=int_param(request, "skip", 0, 0, 100000), **flt)
         return web.json_response({"records": [rec_json(r, tz) for r in rows[:limit]], "has_more": len(rows) > limit,
+                                  "totals": await db.filtered_totals(uid, **flt),
                                   "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d")})
 
     @routes.post("/api/records")
@@ -277,6 +305,31 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         await db.add(uid, conv.amount, description or default_desc, category, when, kind,
                      conv.currency, conv.orig_amount, conv.rate)
         return web.json_response({"added": 1})
+
+    @routes.post("/api/clear")
+    async def clear(request: web.Request):
+        """Delete history for a date range (or everything). `dry_run` only counts. Undo with /api/restore."""
+        uid = request["uid"]
+        try:
+            body = await request.json()
+            assert isinstance(body, dict)
+        except (ValueError, AssertionError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        tz = await user_tz(db, settings.timezone, uid)
+        rng = day_range(tz, body.get("from"), body.get("to"))
+        if rng is None:
+            return web.json_response({"error": "bad_date"}, status=400)
+        res = await db.clear(uid, *rng, dry_run=bool(body.get("dry_run")))
+        return web.json_response(res)
+
+    @routes.post("/api/restore")
+    async def restore(request: web.Request):
+        try:
+            batch = str((await request.json()).get("batch", ""))
+        except (ValueError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        n = await db.restore(request["uid"], batch)
+        return web.json_response({"restored": n}, status=200 if n else 404)
 
     @routes.delete("/api/records/{rid}")
     async def delete(request: web.Request):
@@ -392,7 +445,13 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.json_response({"error": "unavailable"}, status=503)
         uid = request["uid"]
         from aiogram.types import BufferedInputFile
-        data = await db.export_csv(uid, await user_tz(db, settings.timezone, uid))
+        tz = await user_tz(db, settings.timezone, uid)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        rng = day_range(tz, (body or {}).get("from"), (body or {}).get("to")) if isinstance(body, dict) else None
+        data = await db.export_csv(uid, tz, *(rng or ("0001-01-01", "9999-12-31")))
         await bot.send_document(uid, BufferedInputFile(data, filename="domkapital.csv"),
                                 caption="Выгрузка записей (откройте в Excel)")
         return web.json_response({"sent": True})
