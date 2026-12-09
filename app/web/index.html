@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Domkapital</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --text: var(--tg-theme-text-color, #111);
+    --hint: var(--tg-theme-hint-color, #8a8a8e);
+    --card: var(--tg-theme-secondary-bg-color, #f2f2f7);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --green: #34a853; --red: #e5484d;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif; padding-bottom: 88px; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 12px 14px; }
+  .tabs { display: flex; gap: 6px; background: var(--card); padding: 4px; border-radius: 12px; }
+  .tabs button { flex: 1; border: 0; background: none; color: var(--hint); padding: 8px 0; border-radius: 9px; font-size: 14px; font-weight: 500; }
+  .tabs button.on { background: var(--bg); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .label { color: var(--hint); font-size: 13px; margin: 14px 2px 6px; }
+  .hero { background: var(--card); border-radius: 16px; padding: 16px; margin-top: 12px; }
+  .hero .big { font-size: 32px; font-weight: 700; }
+  .hero .row { display: flex; gap: 18px; margin-top: 8px; font-size: 14px; color: var(--hint); }
+  .hero .row b { color: var(--text); font-weight: 600; }
+  .pos { color: var(--green) !important; } .neg { color: var(--red) !important; }
+  .card { background: var(--card); border-radius: 16px; padding: 6px 14px; }
+  .cat { padding: 10px 0; }
+  .cat + .cat, .rec + .rec { border-top: 1px solid rgba(128,128,128,.18); }
+  .cat .top { display: flex; justify-content: space-between; font-size: 15px; }
+  .cat .top span:last-child { color: var(--hint); }
+  .track { height: 8px; background: rgba(128,128,128,.2); border-radius: 4px; margin-top: 6px; overflow: hidden; }
+  .fill { height: 100%; background: var(--accent); border-radius: 4px; transition: width .4s; }
+  .fill.warn { background: #f0a020; } .fill.over { background: var(--red); }
+  .rec { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+  .rec .main { flex: 1; min-width: 0; }
+  .rec .d { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rec .m { color: var(--hint); font-size: 13px; }
+  .rec .a { font-weight: 600; white-space: nowrap; }
+  .empty { color: var(--hint); text-align: center; padding: 22px 0; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid rgba(128,128,128,.2); }
+  .bar form { max-width: 560px; margin: 0 auto; display: flex; gap: 8px; }
+  .bar input { flex: 1; border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: 16px; outline: none; }
+  .bar button { border: 0; background: var(--accent); color: var(--accent-text); border-radius: 12px; padding: 0 18px; font-size: 20px; }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; align-items: flex-end; }
+  .sheet-bg.on { display: flex; }
+  .sheet { background: var(--bg); width: 100%; max-height: 80vh; overflow: auto; border-radius: 18px 18px 0 0; padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
+  .sheet h3 { margin: 4px 2px 10px; font-size: 17px; }
+  .sheet button { display: block; width: 100%; text-align: left; border: 0; background: var(--card); color: var(--text); padding: 13px 14px; border-radius: 12px; margin-bottom: 6px; font-size: 16px; }
+  .sheet button.danger { color: var(--red); }
+  .toast { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); background: #222; color: #fff; padding: 9px 16px; border-radius: 20px; font-size: 14px; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90%; }
+  .toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tabs" id="tabs"></div>
+  <div class="hero">
+    <div class="label" style="margin:0" id="plabel"></div>
+    <div class="big" id="expense">…</div>
+    <div class="row"><span>Доходы <b id="income" class="pos">0</b></span><span>Баланс <b id="balance">0</b></span></div>
+  </div>
+  <div id="budgetsBlock" style="display:none"><div class="label">Лимиты на месяц</div><div class="card" id="budgets"></div></div>
+  <div class="label">Расходы по категориям</div>
+  <div class="card" id="cats"></div>
+  <div class="label">Последние записи</div>
+  <div class="card" id="recs"></div>
+</div>
+
+<div class="bar"><form id="form">
+  <input id="text" placeholder="кофе 8  ·  +50000 зарплата  ·  вчера обед 350" autocomplete="off" enterkeyhint="send">
+  <button type="submit" aria-label="Добавить">➤</button>
+</form></div>
+
+<div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const initData = tg ? tg.initData : "";
+let period = "month", cur = "₽", allCats = [];
+
+const $ = id => document.getElementById(id);
+const fmt = n => { const s = (Math.round(n * 100) / 100).toLocaleString("ru-RU", {maximumFractionDigits: 2}); return s; };
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); setTimeout(() => t.classList.remove("on"), 2200); }
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"X-Init-Data": initData, "Content-Type": "application/json", ...(opts.headers || {})}});
+  let data = {}; try { data = await r.json(); } catch (e) {}
+  if (!r.ok) { const err = new Error(data.error || r.status); err.status = r.status; throw err; }
+  return data;
+}
+
+function renderSummary(s) {
+  cur = s.currency; allCats = s.all_categories;
+  const tabs = $("tabs"); tabs.replaceChildren();
+  for (const [k, v] of Object.entries(s.periods)) {
+    const b = el("button", k === s.period ? "on" : "", v);
+    b.onclick = () => { period = k; load(); if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged(); };
+    tabs.append(b);
+  }
+  $("plabel").textContent = s.label;
+  $("expense").textContent = "−" + fmt(s.expense) + " " + cur;
+  $("income").textContent = "+" + fmt(s.income);
+  const bal = s.income - s.expense, be = $("balance");
+  be.textContent = (bal >= 0 ? "+" : "−") + fmt(Math.abs(bal)); be.className = bal >= 0 ? "pos" : "neg";
+
+  const cats = $("cats"); cats.replaceChildren();
+  if (!s.categories.length) cats.append(el("div", "empty", "Расходов за этот период нет"));
+  for (const c of s.categories) {
+    const row = el("div", "cat"), top = el("div", "top");
+    top.append(el("span", "", c.name), el("span", "", fmt(c.amount) + " " + cur + " · " + Math.round(c.share * 100) + "%"));
+    const tr = el("div", "track"), f = el("div", "fill"); f.style.width = Math.max(2, c.share * 100) + "%";
+    tr.append(f); row.append(top, tr); cats.append(row);
+  }
+  const bb = $("budgetsBlock"), bl = $("budgets"); bl.replaceChildren();
+  bb.style.display = s.budgets.length ? "" : "none";
+  for (const b of s.budgets) {
+    const ratio = b.spent / b.limit, row = el("div", "cat"), top = el("div", "top");
+    top.append(el("span", "", b.category), el("span", "", fmt(b.spent) + " из " + fmt(b.limit) + " " + cur));
+    const tr = el("div", "track"), f = el("div", "fill" + (ratio >= 1 ? " over" : ratio >= .8 ? " warn" : ""));
+    f.style.width = Math.min(100, ratio * 100) + "%"; tr.append(f); row.append(top, tr); bl.append(row);
+  }
+}
+
+function renderRecords(list) {
+  const box = $("recs"); box.replaceChildren();
+  if (!list.length) box.append(el("div", "empty", "Записей пока нет. Напишите внизу, например «кофе 8»"));
+  for (const r of list) {
+    const row = el("div", "rec"), main = el("div", "main");
+    main.append(el("div", "d", r.description), el("div", "m", r.when + " · " + r.category));
+    const a = el("div", "a " + (r.kind === "income" ? "pos" : ""), (r.kind === "income" ? "+" : "−") + fmt(r.amount) + " " + cur);
+    row.append(main, a); row.onclick = () => openSheet(r); box.append(row);
+  }
+}
+
+function openSheet(r, pickCategory = false) {
+  const sh = $("sheet"); sh.replaceChildren();
+  sh.append(el("h3", "", r.description + " · " + fmt(r.amount) + " " + cur));
+  if (!pickCategory) {
+    const c = el("button", "", "🏷 Сменить категорию"); c.onclick = () => openSheet(r, true);
+    const d = el("button", "danger", "🗑 Удалить"); d.onclick = async () => { await api("/api/records/" + r.id, {method: "DELETE"}).catch(() => {}); closeSheet(); toast("Удалено"); load(); };
+    sh.append(c, d);
+  } else {
+    for (const cat of allCats) {
+      const b = el("button", "", (cat === r.category ? "✓ " : "") + cat);
+      b.onclick = async () => { await api("/api/records/" + r.id, {method: "PATCH", body: JSON.stringify({category: cat})}).catch(() => {}); closeSheet(); toast("Категория: " + cat); load(); };
+      sh.append(b);
+    }
+  }
+  $("sheetBg").classList.add("on");
+}
+function closeSheet() { $("sheetBg").classList.remove("on"); }
+$("sheetBg").onclick = e => { if (e.target === $("sheetBg")) closeSheet(); };
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const input = $("text"), text = input.value.trim(); if (!text) return;
+  input.disabled = true;
+  try {
+    const res = await api("/api/records", {method: "POST", body: JSON.stringify({text})});
+    input.value = ""; toast(res.added > 1 ? "Добавлено: " + res.added : "Добавлено");
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+    await load();
+  } catch (err) {
+    toast(err.message === "no_amounts" ? "Не нашёл сумму. Пример: кофе 8" : "Не получилось добавить");
+  } finally { input.disabled = false; input.focus(); }
+};
+
+async function load() {
+  try {
+    const [s, r] = await Promise.all([api("/api/summary?period=" + period), api("/api/records?limit=30")]);
+    renderSummary(s); renderRecords(r.records);
+  } catch (err) {
+    document.querySelector(".wrap").replaceChildren(el("div", "empty",
+      err.status === 401 ? "Откройте приложение из Telegram через бота @Domkapitalbot" : "Не удалось загрузить данные"));
+  }
+}
+load();
+</script>
+</body>
+</html>

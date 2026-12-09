@@ -8,14 +8,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
+                           InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
+from aiohttp import web
 
+from .api import make_app
 from .categories import ALL_CATEGORIES, find_category
 from .config import Settings, load_settings
 from .db import Database
 from .llm import LLMClient
 from .parser import Expense, parse_simple
 from .periods import PERIODS, period_range
+from .tz import user_tz
 
 log = logging.getLogger(__name__)
 
@@ -52,14 +55,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         return not settings.allowed_users or (user_id is not None and user_id in settings.allowed_users)
 
     async def tz_of(user_id: int) -> ZoneInfo:
-        for name in (await db.get_tz(user_id), settings.timezone, "UTC"):
-            if not name:
-                continue
-            try:
-                return ZoneInfo(name)
-            except ZoneInfoNotFoundError:
-                continue
-        return ZoneInfo("UTC")
+        return await user_tz(db, settings.timezone, user_id)
 
     def row_buttons(rec_id: int, label: str) -> list[InlineKeyboardButton]:
         short = label[:14]
@@ -200,6 +196,17 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         data = await db.export_csv(msg.from_user.id, await tz_of(msg.from_user.id))
         await msg.answer_document(BufferedInputFile(data, filename="domkapital.csv"))
 
+    @router.message(Command("app"))
+    async def app_cmd(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        if not settings.webapp_url:
+            await msg.answer("Приложение пока не подключено.")
+            return
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📱 Открыть Domkapital", web_app=WebAppInfo(url=settings.webapp_url))]])
+        await msg.answer("Приложение с графиками, лимитами и историей:", reply_markup=kb)
+
     @router.message(Command("tz"))
     async def tz_cmd(msg: Message, command: CommandObject) -> None:
         if not allowed(msg.from_user.id):
@@ -333,9 +340,22 @@ async def run() -> None:
     bot = Bot(settings.bot_token)
     dp = Dispatcher()
     dp.include_router(build_router(settings, db, llm))
+    runner = None
+    if settings.webapp_url:
+        runner = web.AppRunner(make_app(settings, db, llm))
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", settings.web_port).start()
+        log.info("Mini App API on 127.0.0.1:%s, public URL %s", settings.web_port, settings.webapp_url)
+        try:
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                text="Приложение", web_app=WebAppInfo(url=settings.webapp_url)))
+        except Exception as e:
+            log.warning("Could not set menu button: %s", e)
     try:
         await dp.start_polling(bot)
     finally:
+        if runner:
+            await runner.cleanup()
         await db.close()
         await bot.session.close()
 

@@ -36,6 +36,12 @@ Push в `main` → тесты → SSH на сервер → `git pull --ff-only`
 3. Содержимое `domkapital_deploy` (приватный) → секрет `SSH_PRIVATE_KEY`. Файлы ключа в репозиторий не добавлять.
 4. Для `git pull` на сервере репозиторий приватный? Добавьте read-only Deploy key (Settings → Deploy keys) с отдельным ключом сервера.
 
+## Мини-приложение (Telegram Mini App)
+Страница и API работают внутри бота (`app/api.py`, `app/web/index.html`) и включаются, когда задан `WEBAPP_URL`.
+Каждый запрос подписан Telegram (`initData`, проверка по токену бота), доступ только из `ALLOWED_USERS`.
+Публикация: DNS A-запись на сервер, затем под root `bash deploy/setup-webapp.sh app.example.com`
+(создаёт отдельный сайт nginx и HTTPS, чужие сайты не трогает), затем `WEBAPP_URL=https://app.example.com` в `.env`.
+
 ## Запуск на сервере без Docker
 Бот работает как systemd-служба пользователя `domkapital` (`deploy/domkapital.service`), папка `~/domkapital`.
 Нужен один раз от root: `loginctl enable-linger domkapital`.
