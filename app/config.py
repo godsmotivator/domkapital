@@ -12,7 +12,7 @@ class Settings:
     timezone: str = "UTC"
     # Mini App: public HTTPS URL (empty = Mini App disabled) and local port of the API server
     webapp_url: str = ""
-    web_port: int = 8081
+    web_port: int = 18431
     # OpenAI-compatible API (OpenAI, Groq, ...). Optional: simple phrases work without it.
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
@@ -47,7 +47,7 @@ def load_settings() -> Settings:
         currency=os.environ.get("CURRENCY", "₽"),
         timezone=os.environ.get("TIMEZONE", "UTC"),
         webapp_url=os.environ.get("WEBAPP_URL", "").strip().rstrip("/"),
-        web_port=int(os.environ.get("WEB_PORT", "8081")),
+        web_port=int(os.environ.get("WEB_PORT", "18431")),
         llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
         llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
         llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
