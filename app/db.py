@@ -76,6 +76,20 @@ CREATE TABLE IF NOT EXISTS bills (
     day INTEGER NOT NULL,
     last_reminded TEXT
 );
+CREATE TABLE IF NOT EXISTS members (
+    user_id INTEGER PRIMARY KEY,
+    owner_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    name TEXT NOT NULL,
+    added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+    token TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY,
     tz TEXT
@@ -293,6 +307,46 @@ class Database:
             "INSERT INTO user_settings(user_id, last_digest) VALUES (?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
         await self.conn.commit()
+
+    # --- invited people ----------------------------------------------------------
+    _MEMBER = ("user_id", "owner_id", "account_id", "mode", "name", "added_at")
+
+    async def list_members(self) -> list[dict]:
+        cur = await self.conn.execute(f"SELECT {', '.join(self._MEMBER)} FROM members ORDER BY added_at, user_id")
+        return [dict(zip(self._MEMBER, r)) for r in await cur.fetchall()]
+
+    async def get_member(self, user_id: int) -> dict | None:
+        return next((m for m in await self.list_members() if m["user_id"] == user_id), None)
+
+    async def add_member(self, user_id: int, owner_id: int, account_id: int, mode: str, name: str) -> None:
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO members(user_id, owner_id, account_id, mode, name, added_at) VALUES (?,?,?,?,?,?)",
+            (user_id, owner_id, account_id, mode, name, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        await self.conn.commit()
+
+    async def remove_member(self, owner_id: int, user_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM members WHERE user_id=? AND owner_id=?", (user_id, owner_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def add_invite(self, token: str, owner_id: int, mode: str, expires_at: str) -> None:
+        await self.conn.execute("DELETE FROM invites WHERE expires_at<?",
+                                (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+        await self.conn.execute("INSERT INTO invites(token, owner_id, mode, expires_at) VALUES (?,?,?,?)",
+                                (token, owner_id, mode, expires_at))
+        await self.conn.commit()
+
+    async def take_invite(self, token: str, now_iso: str) -> dict | None:
+        """Return the invite and burn it: a link works once."""
+        cur = await self.conn.execute("SELECT owner_id, mode, expires_at FROM invites WHERE token=?", (token,))
+        r = await cur.fetchone()
+        if not r:
+            return None
+        cur = await self.conn.execute("DELETE FROM invites WHERE token=?", (token,))
+        await self.conn.commit()
+        if cur.rowcount != 1 or r[2] < now_iso:
+            return None
+        return {"owner_id": r[0], "mode": r[1]}
 
     # --- bills to pay ----------------------------------------------------------
     _BILL = ("id", "user_id", "name", "amount", "category", "currency", "rate", "due_date", "period", "day",

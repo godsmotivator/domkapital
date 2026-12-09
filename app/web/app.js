@@ -641,6 +641,52 @@ function openViewPicker() {
   });
 }
 
+/* ---------- users (owner only) ---------- */
+function openUsers() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Пользователи"));
+    const box = el("div", "card flush"); sh.append(box);
+    const link = el("div");
+    const invite = (mode, label, hint) => {
+      const b = el("button", "btn", label);
+      b.onclick = async () => {
+        try {
+          const r = await send("POST", "/api/invite", {mode});
+          const field_ = input("text", r.link, {readOnly: true});
+          const share = el("button", "btn ghost", "📨 Отправить в Telegram");
+          share.onclick = () => {
+            const url = "https://t.me/share/url?url=" + encodeURIComponent(r.link);
+            if (tg && tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url);
+          };
+          const copy = el("button", "btn ghost", "Скопировать ссылку");
+          copy.onclick = async () => { try { await navigator.clipboard.writeText(r.link); toast("Ссылка скопирована"); } catch (e) { field_.select(); } };
+          link.replaceChildren(field("Приглашение: " + r.mode_name + " · один раз, " + r.days + " дней", field_), share, copy);
+        } catch (e) { toast("Не получилось создать приглашение"); }
+      };
+      sh.append(b, el("div", "hint", hint));
+    };
+    invite("shared", "➕ Пригласить в мой счёт", "Видит и добавляет ваши записи. Очистить историю не может.");
+    invite("own", "➕ Пригласить с отдельным счётом", "Пользуется приложением сам, с нуля. Ваших данных не видит, вы не видите его.");
+    sh.append(link);
+    const load = async () => {
+      let list; try { list = (await api("/api/members")).members; } catch (e) { return toast("Не удалось загрузить"); }
+      box.replaceChildren();
+      if (!list.length) box.append(el("div", "empty", "Пока доступ есть только у вас."));
+      for (const m of list) {
+        const row = el("div", "rec"), main = el("div", "main");
+        main.append(el("div", "d", m.name), el("div", "m", m.mode_name));
+        const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Отключить"); let sure = false;
+        del.onclick = async () => {
+          if (!sure) { sure = true; del.textContent = "Отключить?"; return; }
+          try { await send("DELETE", "/api/members/" + m.id); toast("Доступ отключён"); load(); } catch (e) { toast("Не получилось"); }
+        };
+        row.append(el("div", "ico", "👤"), main, del); box.append(row);
+      }
+    };
+    load();
+  });
+}
+
 /* ---------- bills to pay ---------- */
 function billRow(b, after) {
   const wrap = el("div", "bill"), row = el("button", "rec");
@@ -874,12 +920,16 @@ async function renderMore() {
   dg.append(el("span", "", "Итог недели в чат (вс, 20:00)"), box);
   const cats = el("button", "linkrow"); cats.append(el("span", "", "🗂 Категории"), el("span", "muted", "›"));
   cats.onclick = openCategories;
+  if (st.role === "owner") {
+    const us = el("button", "linkrow"); us.append(el("span", "", "👥 Пользователи"), el("span", "muted", "›"));
+    us.onclick = openUsers; card.append(us);
+  }
   card.append(cats, r1, r2, vrow, lim, rec, dg); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
   root.append(exp);
-  const clr = el("button", "btn danger", "🗑 Очистить историю"); clr.style.marginTop = "8px"; clr.onclick = openClear; root.append(clr);
+  const clr = el("button", "btn danger", "🗑 Очистить историю"); clr.style.marginTop = "8px"; clr.onclick = openClear; if (st.role !== "shared") root.append(clr);
   if (tg) { const c = el("button", "btn ghost", "Закрыть приложение"); c.onclick = () => tg.close(); root.append(c); }
   root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере. Через чат можно писать «кофе 8» или отправлять голосовые."));
 }

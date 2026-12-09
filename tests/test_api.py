@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from app.access import app_path
 from app.api import make_app, validate_init_data
 from app.config import Settings
 from app.db import Database
@@ -57,17 +58,27 @@ def H(**kw):
 
 async def test_requires_valid_telegram_user(client):
     c, _ = client
-    assert (await c.get("/api/summary")).status == 401
+    assert (await c.get("/api/summary")).status == 404          # no signature: nothing here
     assert (await c.get("/api/summary", headers=H(tamper=True))).status == 401
     assert (await c.get("/api/summary", headers=H(user_id=777))).status == 401  # not in ALLOWED_USERS
     assert (await c.get("/api/summary", headers=H())).status == 200
 
 
-async def test_page_and_health_are_public(client):
+async def test_bare_domain_is_empty_and_code_needs_a_member(client):
     c, _ = client
-    r = await c.get("/")
-    assert r.status == 200 and "telegram-web-app.js" in await r.text()
+    for path in ("/", "/index.html", "/static/app.js", "/static/style.css", "/a/", "/a/wrong/"):
+        r = await c.get(path)
+        assert r.status == 404 and await r.text() == "", path
+    base = app_path(TOKEN)
+    shell = await (await c.get(base)).text()
+    assert "telegram-web-app.js" in shell and "Domkapital" not in shell and "page-overview" not in shell
+    assert (await c.post(base + "boot")).status == 404
+    assert (await c.post(base + "boot", headers=H(user_id=777))).status == 404
+    code = await (await c.post(base + "boot", headers=H())).json()
+    assert "page-overview" in code["html"] and "<script" not in code["html"]
+    assert "function openUsers" in code["js"] and code["css"]
     assert (await c.get("/healthz")).status == 200
+    assert (await c.get("/healthz", headers={"X-Forwarded-For": "1.2.3.4"})).status == 404
 
 
 async def test_add_summary_records_patch_delete(client):
@@ -185,12 +196,6 @@ async def test_budgets_settings_export(client):
     assert (await db.get_tz(5)) == "Europe/Moscow"
     assert (await c.post("/api/settings", headers=H(), json={"timezone": "Mars/Base"})).status == 400
     assert (await c.post("/api/export", headers=H())).status == 503  # no bot in this test app
-
-
-async def test_static_files(client):
-    c, _ = client
-    for path in ("/static/app.js", "/static/style.css"):
-        assert (await c.get(path)).status == 200, path
 
 
 async def test_savings_and_foreign_currency_through_api(client):
@@ -324,3 +329,21 @@ async def test_bills_through_api(client):
     assert r.status == 200 and (await db.last(5, 1))[0].amount == 60
     assert (await c.post(f"/api/bills/{bid}/pay", headers=H(), json={"due": today})).status == 409
     assert (await c.delete(f"/api/bills/{bid}", headers=H())).status == 200
+
+
+async def test_members_through_api_and_shared_guest_limits(client):
+    c, db = client
+    await db.add_member(7, 5, 5, "shared", "Guest")
+    await db.add_member(8, 5, 8, "own", "Solo")
+    await c.post("/api/records", headers=H(), json={"text": "кофе 8"})
+    guest = await (await c.get("/api/records", headers=H(user_id=7))).json()
+    solo = await (await c.get("/api/records", headers=H(user_id=8))).json()
+    assert [r["description"] for r in guest["records"]] == ["кофе"] and solo["records"] == []
+    assert (await c.post("/api/clear", headers=H(user_id=7), json={})).status == 403
+    assert (await c.post("/api/clear", headers=H(user_id=8), json={"dry_run": True})).status == 200
+    for uid in (7, 8):
+        assert (await c.get("/api/members", headers=H(user_id=uid))).status == 403
+    listed = (await (await c.get("/api/members", headers=H())).json())["members"]
+    assert [m["name"] for m in listed] == ["Guest", "Solo"]
+    assert (await c.delete("/api/members/7", headers=H())).status == 200
+    assert (await c.get("/api/records", headers=H(user_id=7))).status == 401

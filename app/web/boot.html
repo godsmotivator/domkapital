@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>&#8203;</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<script>
+(async () => {
+  const tg = window.Telegram && Telegram.WebApp;
+  if (!tg || !tg.initData) return;                       // outside Telegram the page stays empty
+  const r = await fetch("boot", {method: "POST", headers: {"X-Init-Data": tg.initData}});
+  if (!r.ok) return;
+  const a = await r.json();
+  const style = document.createElement("style"); style.textContent = a.css; document.head.append(style);
+  document.body.innerHTML = a.html;
+  const script = document.createElement("script"); script.textContent = a.js; document.body.append(script);
+})();
+</script>
+</body>
+</html>

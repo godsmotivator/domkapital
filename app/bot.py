@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
+                           InlineKeyboardMarkup, MenuButtonCommands,
+                           MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
 from . import bills
+from .access import INVITE_DAYS, MODES, Access, app_url
 from .api import make_app
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
@@ -28,6 +31,24 @@ from .periods import PERIODS, period_range
 from .tz import user_tz
 
 log = logging.getLogger(__name__)
+# (account id, role) of whoever sent the update being handled; set by the gate in build_router
+ACCESS: ContextVar[tuple[int, str]] = ContextVar("access")
+
+
+def acc() -> int:
+    return ACCESS.get()[0]
+
+
+async def set_app_button(bot: Bot, settings: Settings, chat_id: int, enabled: bool = True) -> None:
+    """The «Приложение» button is shown only in the chats of people who have access."""
+    if not settings.webapp_url:
+        return
+    button = MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=app_url(settings))) if enabled \
+        else MenuButtonCommands()
+    try:
+        await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
+    except Exception as e:  # e.g. the person has not opened the chat yet
+        log.warning("Could not set the menu button: %s", e)
 
 HELP = (
     "Привет! Я Domkapital — бот учёта расходов и доходов.\n\n"
@@ -43,6 +64,7 @@ HELP = (
     "/repeat — повторяющиеся платежи (пример: «каждый месяц 5 числа аренда 1200»)\n"
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
+    "/users — пригласить или отключить людей (только владелец)\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -66,8 +88,41 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     router = Router()
     cur = settings.currency
 
-    def allowed(user_id: int | None) -> bool:
-        return not settings.allowed_users or (user_id is not None and user_id in settings.allowed_users)
+    access = Access(db, settings.allowed_users)
+
+    async def join(message: Message) -> None:
+        user = message.from_user
+        name = " ".join(filter(None, [user.first_name, user.last_name])) + (f" @{user.username}" if user.username else "")
+        info = await access.join(message.text.split(maxsplit=1)[1].strip(), user.id, name)
+        if info is None:
+            return  # strangers and dead links get no answer at all
+        await message.answer(f"✅ Вам открыт доступ ({MODES[info['mode']]})." + chr(10) * 2 + HELP)
+        await set_app_button(message.bot, settings, user.id)
+        try:
+            await message.bot.send_message(info["owner_id"], f"👤 {name} присоединился: {MODES[info['mode']]}." +
+                                           chr(10) + "Список и отключение: /users")
+        except Exception as e:
+            log.warning("Could not tell the owner about a new member: %s", e)
+
+    async def gate(handler, event, data):
+        """Nothing runs for people without access, and nothing at all outside private chats."""
+        message = event if isinstance(event, Message) else event.message
+        user = event.from_user
+        if user is None or message is None or message.chat.type != "private":
+            return None
+        account, role = await access.account(user.id)
+        if account is None:
+            if isinstance(event, Message) and (event.text or "").startswith("/start "):
+                await join(event)
+            return None
+        token = ACCESS.set((account, role))
+        try:
+            return await handler(event, data)
+        finally:
+            ACCESS.reset(token)
+
+    router.message.outer_middleware(gate)
+    router.callback_query.outer_middleware(gate)
 
     async def tz_of(user_id: int) -> ZoneInfo:
         return await user_tz(db, settings.timezone, user_id)
@@ -94,7 +149,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         return f"{fmt(v)} {SYMBOLS.get(code, code) if code else cur}"
 
     async def save(msg: Message, items: list[Expense], tags: str = "", note: str = "") -> None:
-        uid = msg.from_user.id
+        uid = acc()
         now = datetime.now(timezone.utc)
         converted = []
         for e in items:
@@ -140,7 +195,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     async def handle_text(msg: Message, text: str) -> None:
         clean, tags, note = extract_meta(text)
-        today = await bills.today_of(db, settings.timezone, msg.from_user.id)
+        today = await bills.today_of(db, settings.timezone, acc())
         plan = bills.parse_bill(clean, today)
         if plan:
             await add_bill(msg, plan)
@@ -148,7 +203,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         repeat = parse_command(clean)
         if repeat:
             clean = repeat[2]
-        custom = await db.categories(msg.from_user.id)
+        custom = await db.categories(acc())
         items = parse_simple(clean)
         if items is None and llm and clean:
             try:
@@ -167,7 +222,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await save(msg, items, tags, note)
 
     async def add_bill(msg: Message, plan: dict) -> None:
-        uid = msg.from_user.id
+        uid = acc()
         custom = await db.categories(uid)
         items = parse_simple(plan["rest"])
         if items is None and llm and plan["rest"]:
@@ -212,17 +267,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("bills", "pay"))
     async def bills_cmd(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        text, kb = await bills_view(msg.from_user.id)
+        text, kb = await bills_view(acc())
         await msg.answer(text, reply_markup=kb)
 
     @router.callback_query(F.data.startswith("bpay:"))
     async def bill_pay_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
         _, bill_id, due = cb.data.split(":")
-        status, info = await bills.pay(db, rates, settings.timezone, cb.from_user.id, int(bill_id), due)
+        status, info = await bills.pay(db, rates, settings.timezone, acc(), int(bill_id), due)
         if status != "ok":
             return await cb.answer("Не узнал курс, оплатите из приложения" if status == "no_rate" else "Уже отмечено")
         tail = f" Следующий срок {info['next']:%d.%m}." if info["next"] else ""
@@ -233,15 +284,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.callback_query(F.data.startswith("bdel:"))
     async def bill_delete_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
-        ok = await db.delete_bill(cb.from_user.id, int(cb.data.split(":", 1)[1]))
+        ok = await db.delete_bill(acc(), int(cb.data.split(":", 1)[1]))
         if ok:
             await cb.message.edit_reply_markup(reply_markup=None)
         await cb.answer("Убрано из списка" if ok else "Уже убрано")
 
     async def add_rules(msg: Message, period: str, day: int | None, items: list[Expense], tags: str, note: str) -> None:
-        uid = msg.from_user.id
+        uid = acc()
         rules = await create_rules(db, rates, settings.timezone, uid, period, day, items, tags, note)
         if rules is None:
             await msg.answer("Не смог узнать курс. Добавьте «по курсу …». Ничего не записал.")
@@ -276,32 +325,24 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("repeat"))
     async def repeat_cmd(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        text, kb = await rules_view(msg.from_user.id)
+        text, kb = await rules_view(acc())
         await msg.answer(text, reply_markup=kb)
 
     @router.callback_query(F.data.startswith("rdel:"))
     async def rule_delete_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
-        ok = await db.delete_recurring(cb.from_user.id, int(cb.data.split(":", 1)[1]))
+        ok = await db.delete_recurring(acc(), int(cb.data.split(":", 1)[1]))
         if ok:
             await cb.message.edit_reply_markup(reply_markup=None)
         await cb.answer("Больше не повторяется" if ok else "Уже отключено")
 
     @router.message(Command("week"))
     async def week_cmd(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        text = await build_digest(db, settings, msg.from_user.id)
+        text = await build_digest(db, settings, acc())
         await msg.answer(text or "За эту и прошлую неделю записей нет.")
 
     @router.message(Command("digest"))
     async def digest_cmd(msg: Message, command: CommandObject) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        uid = msg.from_user.id
+        uid = acc()
         arg = (command.args or "").strip().lower()
         if arg in ("on", "off", "вкл", "выкл"):
             await db.set_digest(uid, arg in ("on", "вкл"))
@@ -311,9 +352,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("tags"))
     async def tags_cmd(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        uid = msg.from_user.id
+        uid = acc()
         since, until, label = period_range("month", datetime.now(timezone.utc), await tz_of(uid))
         rows = await db.tag_stats(uid, since, until)
         if not rows:
@@ -325,8 +364,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     # --- commands --------------------------------------------------------------
     @router.message(Command("start", "help"))
     async def start(msg: Message) -> None:
-        if allowed(msg.from_user.id):
-            await msg.answer(HELP)
+        await msg.answer(HELP)
 
     async def render_stats(user_id: int, period: str) -> tuple[str, InlineKeyboardMarkup]:
         tz = await tz_of(user_id)
@@ -355,32 +393,26 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("stats"))
     async def stats(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        text, kb = await render_stats(msg.from_user.id, "month")
+        text, kb = await render_stats(acc(), "month")
         await msg.answer(text, reply_markup=kb)
 
     @router.callback_query(F.data.startswith("stats:"))
     async def stats_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
         period = cb.data.split(":", 1)[1]
         if period not in PERIODS:
             return await cb.answer()
-        text, kb = await render_stats(cb.from_user.id, period)
+        text, kb = await render_stats(acc(), period)
         if cb.message.text != text:
             await cb.message.edit_text(text, reply_markup=kb)
         await cb.answer()
 
     @router.message(Command("last"))
     async def last(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        rows = await db.last(msg.from_user.id, 10)
+        rows = await db.last(acc(), 10)
         if not rows:
             await msg.answer("Записей пока нет.")
             return
-        tz = await tz_of(msg.from_user.id)
+        tz = await tz_of(acc())
         lines, kb = ["🕘 Последние записи:"], []
         for i, r in enumerate(rows, 1):
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
@@ -394,24 +426,18 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("undo"))
     async def undo(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        r = await db.undo(msg.from_user.id)
+        r = await db.undo(acc())
         await msg.answer("Нечего отменять." if r is None else
                          f"↩️ Отменено: {r.description} — {fmt(r.amount)} {cur}")
 
     @router.message(Command("export"))
     async def export(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        data = await db.export_csv(msg.from_user.id, await tz_of(msg.from_user.id))
+        data = await db.export_csv(acc(), await tz_of(acc()))
         await msg.answer_document(BufferedInputFile(data, filename="domkapital.csv"))
 
     @router.message(Command("piggy", "kopilka"))
     async def piggy(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        uid = msg.from_user.id
+        uid = acc()
         total = await db.savings_total(uid)
         rows = [r for r in await db.search(uid, limit=200) if r.kind in ("saving", "unsave")][:8]
         tz = await tz_of(uid)
@@ -437,22 +463,61 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         lines.append("\nПополнить: «в копилку 100» или «копилка 50 usd по курсу 2.7». Снять: «из копилки 30».")
         await msg.answer("\n".join(lines))
 
+    async def users_view(owner_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        members = [m for m in await db.list_members() if m["owner_id"] == owner_id]
+        lines = ["👥 Пользователи бота:", "Вы — владелец."]
+        kb = []
+        for i, m in enumerate(members, 1):
+            lines.append(f"{i}. {m['name']} — {MODES[m['mode']]}")
+            kb.append([InlineKeyboardButton(text=f"❌ Отключить: {m['name'][:24]}", callback_data=f"mdel:{m['user_id']}")])
+        kb.append([InlineKeyboardButton(text="➕ В мой счёт", callback_data="inv:shared"),
+                   InlineKeyboardButton(text="➕ Отдельный счёт", callback_data="inv:own")])
+        return chr(10).join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
+
+    @router.message(Command("users"))
+    async def users_cmd(msg: Message) -> None:
+        if ACCESS.get()[1] != "owner":
+            return
+        text, kb = await users_view(msg.from_user.id)
+        await msg.answer(text, reply_markup=kb)
+
+    @router.callback_query(F.data.startswith("inv:"))
+    async def invite_cb(cb: CallbackQuery) -> None:
+        mode = cb.data.split(":", 1)[1]
+        if ACCESS.get()[1] != "owner" or mode not in MODES:
+            return await cb.answer()
+        payload = await access.invite(cb.from_user.id, mode)
+        me = await cb.bot.me()
+        await cb.message.answer(
+            f"Приглашение ({MODES[mode]}). Перешлите эту ссылку нужному человеку:" + chr(10) +
+            f"https://t.me/{me.username}?start={payload}" + chr(10) * 2 +
+            f"Ссылка срабатывает один раз и действует {INVITE_DAYS} дней. Никому другому её не отправляйте.")
+        await cb.answer()
+
+    @router.callback_query(F.data.startswith("mdel:"))
+    async def member_delete_cb(cb: CallbackQuery) -> None:
+        if ACCESS.get()[1] != "owner":
+            return await cb.answer()
+        user_id = int(cb.data.split(":", 1)[1])
+        if not await db.remove_member(cb.from_user.id, user_id):
+            return await cb.answer("Уже отключён")
+        await set_app_button(cb.bot, settings, user_id, enabled=False)
+        text, kb = await users_view(cb.from_user.id)
+        await cb.message.edit_text(text, reply_markup=kb)
+        await cb.answer("Доступ отключён")
+
     @router.message(Command("app"))
     async def app_cmd(msg: Message) -> None:
-        if not allowed(msg.from_user.id):
-            return
         if not settings.webapp_url:
             await msg.answer("Приложение пока не подключено.")
             return
         kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="📱 Открыть Domkapital", web_app=WebAppInfo(url=settings.webapp_url))]])
+            InlineKeyboardButton(text="📱 Открыть Domkapital", web_app=WebAppInfo(url=app_url(settings)))]])
         await msg.answer("Приложение с графиками, лимитами и историей:", reply_markup=kb)
 
     @router.message(Command("tz"))
     async def tz_cmd(msg: Message, command: CommandObject) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        uid = msg.from_user.id
+        uid = acc()
         if not command.args:
             tz = await tz_of(uid)
             await msg.answer(f"Ваш часовой пояс: {tz.key}\nСменить: /tz Europe/Moscow (или Asia/Dubai, Europe/Kyiv, Asia/Almaty...)")
@@ -467,9 +532,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("budget"))
     async def budget(msg: Message, command: CommandObject) -> None:
-        if not allowed(msg.from_user.id):
-            return
-        uid = msg.from_user.id
+        uid = acc()
         args = (command.args or "").strip()
         if args:
             parts = args.rsplit(None, 1)
@@ -504,10 +567,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     # --- buttons under records -------------------------------------------------
     @router.callback_query(F.data.startswith("del:"))
     async def delete_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
         rec_id = int(cb.data.split(":", 1)[1])
-        row = await db.delete(cb.from_user.id, rec_id)
+        row = await db.delete(acc(), rec_id)
         if row is None:
             return await cb.answer("Уже удалено")
         # drop this record's buttons from the message, keep the rest
@@ -518,34 +579,30 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.callback_query(F.data.startswith("cat:"))
     async def category_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
         rec_id = int(cb.data.split(":", 1)[1])
-        if await db.get(cb.from_user.id, rec_id) is None:
+        if await db.get(acc(), rec_id) is None:
             return await cb.answer("Запись не найдена")
         btns = [InlineKeyboardButton(text={INCOME: "💰 "}.get(c, "🐷 " if c in EXTRA_CATEGORIES else "") + c,
                                      callback_data=f"setc:{rec_id}:{i}")
                 for i, c in enumerate([*ALL_CATEGORIES, *EXTRA_CATEGORIES])]
         btns += [InlineKeyboardButton(text=f"{c['icon']} {c['name']}", callback_data=f"setc:{rec_id}:c{c['id']}")
-                 for c in await db.categories(cb.from_user.id)]
+                 for c in await db.categories(acc())]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
         await cb.answer()
 
     @router.callback_query(F.data.startswith("setc:"))
     async def set_category_cb(cb: CallbackQuery) -> None:
-        if not allowed(cb.from_user.id):
-            return
         _, rec_id, idx = cb.data.split(":")
         try:
             if idx.startswith("c"):  # the user's own category, by id
-                cat = next(c["name"] for c in await db.categories(cb.from_user.id) if c["id"] == int(idx[1:]))
+                cat = next(c["name"] for c in await db.categories(acc()) if c["id"] == int(idx[1:]))
             else:
                 cat = [*ALL_CATEGORIES, *EXTRA_CATEGORIES][int(idx)]
         except (ValueError, IndexError, StopIteration, RuntimeError):
             return await cb.answer()
-        row = await db.get(cb.from_user.id, int(rec_id))
-        if row is None or not await db.set_category(cb.from_user.id, row.id, cat):
+        row = await db.get(acc(), int(rec_id))
+        if row is None or not await db.set_category(acc(), row.id, cat):
             return await cb.answer("Запись не найдена")
         await cb.message.edit_text(f"🏷 {row.description} — {fmt(row.amount)} {cur} → {cat}")
         await cb.answer("Категория изменена")
@@ -553,8 +610,6 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     # --- voice and text --------------------------------------------------------
     @router.message(F.voice)
     async def voice(msg: Message, bot: Bot) -> None:
-        if not allowed(msg.from_user.id):
-            return
         if not llm:
             await msg.answer("Голос не настроен: задайте LLM_API_KEY на сервере.")
             return
@@ -574,8 +629,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def text(msg: Message) -> None:
-        if allowed(msg.from_user.id):
-            await handle_text(msg, msg.text)
+        await handle_text(msg, msg.text)
 
     return router
 
@@ -599,10 +653,11 @@ async def run() -> None:
         await web.TCPSite(runner, "127.0.0.1", settings.web_port).start()
         log.info("Mini App API on 127.0.0.1:%s, public URL %s", settings.web_port, settings.webapp_url)
         try:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
-                text="Приложение", web_app=WebAppInfo(url=settings.webapp_url)))
+            await bot.set_chat_menu_button(menu_button=MenuButtonCommands())  # strangers see no app button
         except Exception as e:
-            log.warning("Could not set menu button: %s", e)
+            log.warning("Could not reset the default menu button: %s", e)
+        for chat_id in await Access(db, settings.allowed_users).everyone():
+            await set_app_button(bot, settings, chat_id)
     jobs = asyncio.create_task(run_forever(bot, db, settings, rates))
     try:
         await dp.start_polling(bot)

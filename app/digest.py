@@ -68,7 +68,9 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
 async def due_digests(db: Database, settings: Settings, now: datetime | None = None) -> list[tuple[int, str, str]]:
     """(user_id, week key, text) for everyone whose Sunday evening has come and was not served yet."""
     now = now or datetime.now(timezone.utc)
-    users = set(settings.allowed_users) or set(await db.users())
+    own = {m["account_id"] for m in await db.list_members()
+           if m["mode"] == "own" and m["owner_id"] in settings.allowed_users}
+    users = (set(settings.allowed_users) | own) or set(await db.users())
     out = []
     for uid in users:
         tz = await user_tz(db, settings.timezone, uid)

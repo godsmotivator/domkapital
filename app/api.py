@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import date as date_cls, datetime, time as time_cls, timedelta, timezone
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from . import bills
+from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
 from .currencies import SYMBOLS
@@ -98,26 +100,60 @@ def build_series(period: str, rows: list[tuple[str, float]], since: str, until: 
 
 def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
              rates: RateService | None = None) -> web.Application:
+    access = Access(db, settings.allowed_users)
+
+    async def who(request: web.Request) -> tuple[dict, int, str] | None:
+        """(Telegram user, account id, role) when the signed initData belongs to somebody with access."""
+        user = validate_init_data(request.headers.get("X-Init-Data", ""), settings.bot_token)
+        if not user:
+            return None
+        account, role = await access.account(user["id"])
+        return (user, account, role) if account is not None else None
+
     @web.middleware
     async def auth(request: web.Request, handler):
         if request.path.startswith("/api/"):
-            user = validate_init_data(request.headers.get("X-Init-Data", ""), settings.bot_token)
-            if not user or (settings.allowed_users and user["id"] not in settings.allowed_users):
+            if not request.headers.get("X-Init-Data"):
+                return web.Response(status=404)  # a browser or a scanner: pretend there is nothing here
+            found = await who(request)
+            if found is None:
                 return web.json_response({"error": "unauthorized"}, status=401)
-            request["uid"] = user["id"]
-        resp = await handler(request)
-        if not request.path.startswith("/api/"):
-            resp.headers["Cache-Control"] = "no-cache"
+            user, request["uid"], request["role"] = found
+            request["me"] = user["id"]
+        try:
+            resp = await handler(request)
+        except web.HTTPNotFound:
+            return web.Response(status=404)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+        resp.headers["Referrer-Policy"] = "no-referrer"
         return resp
 
     routes = web.RouteTableDef()
 
-    @routes.get("/")
-    async def index(request: web.Request):
-        return web.FileResponse(WEB_DIR / "index.html")
+    # The bare domain has no page. The app sits at an unguessable path and even there is an empty
+    # shell: its code is handed out only after Telegram's signature of an invited user is checked.
+    base = app_path(settings.bot_token)
+
+    @routes.get(base)
+    async def shell(request: web.Request):
+        return web.FileResponse(WEB_DIR / "boot.html")
+
+    @routes.post(base + "boot")
+    async def boot(request: web.Request):
+        if await who(request) is None:
+            return web.Response(status=404)
+        page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        body = page.split("<body>", 1)[1].split("</body>", 1)[0]
+        return web.json_response({
+            "html": re.sub(r"<script[^>]*>.*?</script>", "", body, flags=re.DOTALL),
+            "css": (WEB_DIR / "style.css").read_text(encoding="utf-8"),
+            "js": (WEB_DIR / "app.js").read_text(encoding="utf-8")})
 
     @routes.get("/healthz")
     async def health(request: web.Request):
+        if "X-Forwarded-For" in request.headers:  # only for checks on the server itself, not through nginx
+            return web.Response(status=404)
         return web.json_response({"ok": True})
 
     def rec_json(r: Row, tz) -> dict:
@@ -333,6 +369,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.post("/api/clear")
     async def clear(request: web.Request):
         """Delete history for a date range (or everything). `dry_run` only counts. Undo with /api/restore."""
+        if request["role"] == "shared":  # guests of a shared ledger cannot wipe it
+            return web.json_response({"error": "forbidden"}, status=403)
         uid = request["uid"]
         try:
             body = await request.json()
@@ -348,6 +386,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
 
     @routes.post("/api/restore")
     async def restore(request: web.Request):
+        if request["role"] == "shared":
+            return web.json_response({"error": "forbidden"}, status=403)
         try:
             batch = str((await request.json()).get("batch", ""))
         except (ValueError, AttributeError):
@@ -585,6 +625,43 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         ok = await db.delete_recurring(request["uid"], rid)
         return web.json_response({"deleted": ok}, status=200 if ok else 404)
 
+    @routes.get("/api/members")
+    async def members_list(request: web.Request):
+        if request["role"] != "owner":
+            return web.json_response({"error": "forbidden"}, status=403)
+        return web.json_response({"members": [
+            {"id": m["user_id"], "name": m["name"], "mode": m["mode"], "mode_name": MODES[m["mode"]]}
+            for m in await db.list_members() if m["owner_id"] == request["me"]]})
+
+    @routes.post("/api/invite")
+    async def invite(request: web.Request):
+        if request["role"] != "owner":
+            return web.json_response({"error": "forbidden"}, status=403)
+        try:
+            mode = str((await request.json())["mode"])
+        except (ValueError, KeyError, TypeError):
+            mode = ""
+        if mode not in MODES or bot is None:
+            return web.json_response({"error": "bad_request"}, status=400)
+        payload = await access.invite(request["me"], mode)
+        me = await bot.me()
+        return web.json_response({"link": f"https://t.me/{me.username}?start={payload}", "days": INVITE_DAYS,
+                                  "mode_name": MODES[mode]})
+
+    @routes.delete("/api/members/{mid}")
+    async def member_delete(request: web.Request):
+        if request["role"] != "owner":
+            return web.json_response({"error": "forbidden"}, status=403)
+        mid = request.match_info["mid"]
+        ok = mid.isdigit() and await db.remove_member(request["me"], int(mid))
+        if ok and bot is not None:
+            from aiogram.types import MenuButtonCommands
+            try:
+                await bot.set_chat_menu_button(chat_id=int(mid), menu_button=MenuButtonCommands())
+            except Exception as e:
+                log.warning("Could not remove the menu button: %s", e)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
     @routes.get("/api/rate")
     async def get_rate(request: web.Request):
         code = request.query.get("code", "").upper()
@@ -601,7 +678,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         zones = COMMON_TZ if tz.key in COMMON_TZ else [tz.key, *COMMON_TZ]
         digest, _ = await db.digest_state(request["uid"])
         return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency,
-                                  "digest": digest,
+                                  "digest": digest, "role": request["role"],
                                   "currencies": [{"code": c, "symbol": s} for c, s in SYMBOLS.items()]})
 
     @routes.post("/api/settings")
@@ -634,11 +711,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             body = {}
         rng = day_range(tz, (body or {}).get("from"), (body or {}).get("to")) if isinstance(body, dict) else None
         data = await db.export_csv(uid, tz, *(rng or ("0001-01-01", "9999-12-31")))
-        await bot.send_document(uid, BufferedInputFile(data, filename="domkapital.csv"),
+        await bot.send_document(request["me"], BufferedInputFile(data, filename="domkapital.csv"),
                                 caption="Выгрузка записей (откройте в Excel)")
         return web.json_response({"sent": True})
 
     app = web.Application(middlewares=[auth])
     app.add_routes(routes)
-    app.router.add_static("/static/", WEB_DIR)
     return app
