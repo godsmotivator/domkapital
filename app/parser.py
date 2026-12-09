@@ -24,7 +24,98 @@ _PAIRS = re.compile(rf"([^\d]+?)\s+({_NUM})(?:\s*(?:р|руб|рублей|₽))
 _BARE_PLUS = re.compile(rf"^\+\s*(?P<a>{_NUM}){_CUR}$", re.IGNORECASE)
 _DAY = re.compile(r"^(сегодня|вчера|позавчера)\s+", re.IGNORECASE)
 _DAYS = {"сегодня": 0, "вчера": 1, "позавчера": 2}
-_INCOME_STEMS = ("зарплат", "аванс", "доход", "получил", "пришл", "премия", "премию", "вернули", "кэшбэк", "кешбэк")
+_INCOME_STEMS = ("зарплат", "заплата", "заплату", "заплаты", "заплате", "аванс", "доход", "получил", "пришл", "премия",
+                 "премию", "вернули", "кэшбэк", "кешбэк", "кэшбек", "оклад", "получк", "стипенд", "пенси",
+                 "подработк", "фриланс", "гонорар")
+_INCOME_EXACT = {"зп", "з/п"}
+
+
+# --- numbers: «50 тысяч», «5к», «пятьдесят тысяч», «две тысячи пятьсот» -----------------
+_UNITS = {"ноль": 0, "один": 1, "одна": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
+          "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
+          "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
+          "восемнадцать": 18, "девятнадцать": 19, "полтора": 1.5, "полторы": 1.5}
+_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70,
+         "восемьдесят": 80, "девяносто": 90}
+_HUNDREDS = {"сто": 100, "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500, "шестьсот": 600,
+             "семьсот": 700, "восемьсот": 800, "девятьсот": 900}
+_WORD_VALUES = {**_UNITS, **_TENS, **_HUNDREDS}
+_PUNCT = ".,;:!?"
+
+
+def _scale_of(word: str) -> int | None:
+    if word.startswith("тысяч"):
+        return 1000
+    if word.startswith("миллион"):
+        return 1_000_000
+    return None
+
+
+def _num_str(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:.2f}"
+
+
+def _words_to_digits(text: str) -> str:
+    tokens = re.split(r"(\s+)", text)
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        word = tokens[i].lower().rstrip(_PUNCT)
+        if tokens[i].strip() and (word in _WORD_VALUES or (_scale_of(word) and False)):
+            total, current, last = 0.0, 0.0, i
+            j = i
+            while j < len(tokens):
+                w = tokens[j].lower().rstrip(_PUNCT)
+                if tokens[j].strip() == "":
+                    j += 1
+                    continue
+                if w in _WORD_VALUES:
+                    current += _WORD_VALUES[w]
+                elif _scale_of(w):
+                    total += (current or 1) * _scale_of(w)
+                    current = 0.0
+                else:
+                    break
+                last = j
+                j += 1
+            trailing = tokens[last][len(tokens[last].rstrip(_PUNCT)):]
+            out.append(_num_str(total + current) + trailing)
+            i = last + 1
+        else:
+            out.append(tokens[i])
+            i += 1
+    return "".join(out)
+
+
+_MULT = [
+    (re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:миллион\w*|млн\b\.?)", re.IGNORECASE), 1_000_000),
+    (re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:тысяч\w*|тыс\b\.?)", re.IGNORECASE), 1000),
+    (re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)[кk]\b", re.IGNORECASE), 1000),
+]
+
+
+def normalize_numbers(text: str) -> str:
+    text = _words_to_digits(text)
+    for rx, mult in _MULT:
+        text = rx.sub(lambda m: _num_str(float(m.group(1).replace(",", ".")) * mult), text)
+    return text
+
+
+# --- «потратил 500 на обед», «заплатил 300 за такси» ----------------------------------
+_VERBS = {"потратил", "потратила", "купил", "купила", "заплатил", "заплатила", "оплатил", "оплатила",
+          "отдал", "отдала", "истратил", "истратила", "взял", "взяла"}
+_CONNECTORS = ("на ", "за ", "в ", "для ", "из ")
+_LEAD_CONNECTORS = {"на", "за", "в", "для", "из"}
+_MIDDLE = re.compile(rf"^(?P<pre>[^\d]*?)\s*(?P<a>{_NUM}){_CUR}\s+(?P<post>[^\d]+)$", re.IGNORECASE)
+
+
+def _clean_desc(desc: str) -> str:
+    words = desc.strip(" -—:.,").lower().split()
+    while words and (words[0] in _VERBS or words[0] in _LEAD_CONNECTORS):
+        words.pop(0)
+    while words and words[-1] in _LEAD_CONNECTORS:
+        words.pop()
+    return " ".join(words)
 
 
 @dataclass(frozen=True)
@@ -41,11 +132,11 @@ def _to_amount(raw: str) -> float:
 
 
 def _is_income_text(desc: str) -> bool:
-    return any(w.startswith(_INCOME_STEMS) for w in desc.lower().split())
+    return any(w.startswith(_INCOME_STEMS) or w in _INCOME_EXACT for w in desc.lower().split())
 
 
 def _make(desc: str, raw_amount: str, plus: bool, days_ago: int) -> Expense | None:
-    desc = desc.strip(" -—:").lower()
+    desc = _clean_desc(desc)
     amount = _to_amount(raw_amount)
     if not desc or amount <= 0:
         return None
@@ -58,6 +149,7 @@ def parse_simple(text: str) -> list[Expense] | None:
     text = text.strip()
     if not text or text.startswith("/"):
         return None
+    text = normalize_numbers(text)
     base_days = 0
     m = _DAY.match(text)
     if m:  # «вчера кофе 8 и такси 5» — the day applies to the whole phrase
@@ -82,6 +174,14 @@ def parse_simple(text: str) -> list[Expense] | None:
             part = part[1:].strip()
         m = _PART.match(part)
         if not m:
+            mid = _MIDDLE.match(part)
+            if mid and mid.group("pre").strip() and mid.group("post").lower().startswith(_CONNECTORS):
+                desc = _clean_desc(mid.group("post")) or _clean_desc(mid.group("pre"))
+                e = _make(desc, mid.group("a"), plus, days_ago) if desc else None
+                if e is None:
+                    return None
+                result.append(e)
+                continue
             # «такси 12 продукты 64» — несколько пар «слово сумма» без разделителя
             pairs = _PAIRS.findall(part)
             if len(pairs) > 1 and _PAIRS.sub("", part).strip() == "":

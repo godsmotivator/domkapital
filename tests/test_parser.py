@@ -72,3 +72,38 @@ def test_day_word_per_item_and_for_whole_phrase():
     assert [e.days_ago for e in r] == [1, 1]
     r = parse_simple("вчера кофе 8 и позавчера такси 5")
     assert [e.days_ago for e in r] == [1, 2]
+
+
+@pytest.mark.parametrize("text,amount,kind,desc", [
+    ("Заплата 50 тысяч.", 50000, "income", "заплата"),         # real voice transcript
+    ("зарплата 50 тысяч", 50000, "income", "зарплата"),
+    ("5к зп", 5000, "income", "зп"),
+    ("зп 1.5 млн", 1500000, "income", "зп"),
+    ("20 тыс. аренда", 20000, "expense", "аренда"),
+    ("потратил 1,5к на такси", 1500, "expense", "такси"),
+    ("полторы тысячи такси", 1500, "expense", "такси"),
+    ("сто пятьдесят кофе", 150, "expense", "кофе"),
+    ("две тысячи пятьсот на продукты", 2500, "expense", "продукты"),
+    ("потратил 500 на обед", 500, "expense", "обед"),
+    ("заплатил 300 за такси", 300, "expense", "такси"),
+    ("заплатил за обед 500", 500, "expense", "обед"),
+    ("купил хлеб за 40", 40, "expense", "хлеб"),
+    ("аренда 1 200", 1200, "expense", "аренда"),   # thousands separator must not be touched
+])
+def test_voice_style_phrases(text, amount, kind, desc):
+    e = parse_simple(text)[0]
+    assert (e.amount, e.kind, e.description) == (amount, kind, desc)
+
+
+def test_paid_is_not_salary_and_unclear_goes_to_llm():
+    assert parse_simple("заплатил за такси 300")[0].kind == "expense"
+    for t in ("пятьдесят тысяч", "потратил 500", "кофе 8 штук"):
+        assert parse_simple(t) is None
+
+
+def test_no_control_characters_in_sources():
+    import pathlib
+    for f in pathlib.Path("app").rglob("*"):
+        if f.suffix in (".py", ".js", ".css", ".html"):
+            bad = [c for c in f.read_text(encoding="utf-8") if ord(c) < 32 and c not in "\n\t\r"]
+            assert not bad, f"{f}: {bad}"

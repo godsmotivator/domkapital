@@ -11,14 +11,30 @@ from .parser import Expense
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "Ты разбираешь сообщения о личных тратах и доходах. Верни ТОЛЬКО JSON вида "
-    '{"expenses":[{"amount":число,"description":"кратко","category":"...","kind":"expense","days_ago":0}]}. '
-    f"Категории расходов: {', '.join(ALL_CATEGORIES)}. "
-    'kind: "expense" для трат, "income" для доходов (зарплата, перевод мне, возврат). '
-    "days_ago: сколько дней назад (сегодня 0, вчера 1, позавчера 2), по умолчанию 0. "
-    "Числа прописью переведи в цифры («тысяча двести» = 1200). "
-    f"Если трат и доходов нет, верни {{\"expenses\":[]}}. Сумма всегда положительное число."
+    "Ты разбираешь сообщения о личных тратах и доходах. Текст может быть расшифровкой голоса: "
+    "в нём бывают ошибки распознавания («заплата» значит «зарплата»). "
+    'Верни ТОЛЬКО JSON вида {"expenses":[{"amount":число,"description":"кратко","category":"...",'
+    '"kind":"expense","days_ago":0}]}. '
+    "Правила: "
+    "1) Любая сумма денег в тексте даёт запись, не возвращай пустой список, если в тексте есть сумма. "
+    "2) kind=income для доходов: зарплата, аванс, премия, получил, пришло, перевод мне, возврат, кэшбэк, подработка. "
+    'Для дохода category="' + INCOME + '". Все остальные суммы это kind=expense. '
+    "3) Категории расходов: " + ", ".join(ALL_CATEGORIES) + ". "
+    "4) days_ago: сегодня 0, вчера 1, позавчера 2. "
+    "5) Числа переводи в цифры: «50 тысяч» = 50000, «полторы тысячи» = 1500, «5к» = 5000, «пятьсот» = 500. "
+    "6) Сумма положительное число, description короткое и без глаголов. "
+    "Примеры. "
+    "«Заплата 50 тысяч» -> "
+    '{"expenses":[{"amount":50000,"description":"зарплата","category":"' + INCOME + '","kind":"income","days_ago":0}]}. '
+    "«вчера потратил две тысячи на продукты и 300 на такси» -> "
+    '{"expenses":[{"amount":2000,"description":"продукты","category":"Продукты","kind":"expense","days_ago":1},'
+    '{"amount":300,"description":"такси","category":"Транспорт","kind":"expense","days_ago":1}]}. '
+    "«привет, как дела» -> "
+    '{"expenses":[]}.'
 )
+
+WHISPER_HINT = ("Учёт расходов и доходов: зарплата, аванс, продукты, такси, кофе, обед, аренда, кино, аптека, "
+                "рублей, тысяч, потратил, получил.")
 
 
 class LLMError(RuntimeError):
@@ -57,7 +73,7 @@ class LLMClient:
             r = await client.post(
                 f"{self._base}/audio/transcriptions",
                 headers=self._headers,
-                data={"model": self._whisper, "language": "ru"},
+                data={"model": self._whisper, "language": "ru", "prompt": WHISPER_HINT},
                 files={"file": (filename, audio, "audio/ogg")},
             )
         if r.status_code != 200:
