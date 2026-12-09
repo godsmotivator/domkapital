@@ -175,3 +175,10 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .tagchips .chip { border: 0; color: var(--text); }
 .viewdel { border: 0; background: none; color: var(--hint); font-size: 16px; padding: 6px 4px 6px 10px; }
 .row input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
+.iconlib { max-height: 230px; overflow-y: auto; margin-bottom: 8px; }
+.iconlib .hint { margin: 8px 2px 4px; }
+.icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; }
+.icons button { border: 0; background: var(--bg); border-radius: 10px; height: 40px; font-size: 20px; }
+.icons button.on { outline: 2px solid var(--accent); }
+.icons button:disabled { opacity: .18; filter: grayscale(1); }
+.cats button.newcat { opacity: .75; }

@@ -224,3 +224,13 @@ async def test_tags_note_and_repeat_commands(h):
     assert "#отпуск" in await bot.say("/tags")
     assert "Итог недели" in await bot.say("/week")
     assert "выключен" in await bot.say("/digest off")
+
+
+async def test_own_category_in_chat_and_picker(h):
+    bot, db = h
+    cid = await db.add_category(5, "Питомцы", "🐶", "корм")
+    assert "Питомцы" in await bot.say("корм 25")
+    await bot.say("штука 5")
+    rec = (await db.last(5, 1))[0]
+    await bot.press(f"setc:{rec.id}:c{cid}")
+    assert (await db.get(5, rec.id)).category == "Питомцы"

@@ -12,7 +12,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
 from aiohttp import web
 
 from .api import make_app
-from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, find_category
+from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
 from .config import Settings, load_settings
 from .db import Database
@@ -141,10 +141,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         repeat = parse_command(clean)
         if repeat:
             clean = repeat[2]
+        custom = await db.categories(msg.from_user.id)
         items = parse_simple(clean)
         if items is None and llm and clean:
             try:
-                items = await llm.parse_expenses(clean)
+                items = await llm.parse_expenses(clean, [c["name"] for c in custom])
             except Exception as e:  # LLMError, network errors
                 log.warning("LLM parse failed: %s", e)
                 await msg.answer("Не получилось разобрать сообщение. Попробуйте формат «кофе 8».")
@@ -152,6 +153,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not items:
             await msg.answer("Не нашёл сумм. Пример: «кофе 8», «такси 12 и продукты 64», «+50000 зарплата».")
             return
+        items = apply_custom(items, custom)
         if repeat:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
@@ -391,6 +393,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if args:
             parts = args.rsplit(None, 1)
             cat = find_category(parts[0]) if len(parts) == 2 else None
+            if cat is None and len(parts) == 2:
+                cat = next((c["name"] for c in await db.categories(uid)
+                            if c["name"].lower().startswith(parts[0].strip().lower())), None)
             try:
                 amount = float(parts[1].replace(",", ".").replace(" ", "")) if len(parts) == 2 else None
             except ValueError:
@@ -440,6 +445,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         btns = [InlineKeyboardButton(text={INCOME: "💰 "}.get(c, "🐷 " if c in EXTRA_CATEGORIES else "") + c,
                                      callback_data=f"setc:{rec_id}:{i}")
                 for i, c in enumerate([*ALL_CATEGORIES, *EXTRA_CATEGORIES])]
+        btns += [InlineKeyboardButton(text=f"{c['icon']} {c['name']}", callback_data=f"setc:{rec_id}:c{c['id']}")
+                 for c in await db.categories(cb.from_user.id)]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
         await cb.answer()
@@ -450,8 +457,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         _, rec_id, idx = cb.data.split(":")
         try:
-            cat = [*ALL_CATEGORIES, *EXTRA_CATEGORIES][int(idx)]
-        except (ValueError, IndexError):
+            if idx.startswith("c"):  # the user's own category, by id
+                cat = next(c["name"] for c in await db.categories(cb.from_user.id) if c["id"] == int(idx[1:]))
+            else:
+                cat = [*ALL_CATEGORIES, *EXTRA_CATEGORIES][int(idx)]
+        except (ValueError, IndexError, StopIteration, RuntimeError):
             return await cb.answer()
         row = await db.get(cb.from_user.id, int(rec_id))
         if row is None or not await db.set_category(cb.from_user.id, row.id, cat):

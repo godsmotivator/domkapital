@@ -55,13 +55,16 @@ class LLMClient:
         self._whisper = whisper_model
         self._headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def parse_expenses(self, text: str) -> list[Expense]:
+    async def parse_expenses(self, text: str, extra: list[str] | None = None) -> list[Expense]:
+        system = SYSTEM_PROMPT
+        if extra:
+            system += " Ещё есть категории расходов пользователя, предпочитай их, когда подходят по смыслу: " + ", ".join(extra) + "."
         payload = {
             "model": self._model,
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system},
                 {"role": "user", "content": text},
             ],
         }
@@ -71,7 +74,7 @@ class LLMClient:
             raise LLMError(f"LLM HTTP {r.status_code}")
         try:
             content = r.json()["choices"][0]["message"]["content"]
-            return parse_llm_json(content)
+            return parse_llm_json(content, extra)
         except (KeyError, IndexError, ValueError) as e:
             raise LLMError("LLM returned unparsable answer") from e
 
@@ -88,7 +91,8 @@ class LLMClient:
         return r.json().get("text", "").strip()
 
 
-def parse_llm_json(content: str) -> list[Expense]:
+def parse_llm_json(content: str, extra_categories: list[str] | None = None) -> list[Expense]:
+    valid = [*ALL_CATEGORIES, *(extra_categories or [])]
     data = json.loads(content)
     out: list[Expense] = []
     for item in data.get("expenses", []):
@@ -119,5 +123,5 @@ def parse_llm_json(content: str) -> list[Expense]:
             out.append(Expense(amount, desc, UNSAVINGS, "unsave", days_ago, **extra))
         else:
             cat = item.get("category")
-            out.append(Expense(amount, desc, cat if cat in ALL_CATEGORIES else OTHER, "expense", days_ago, **extra))
+            out.append(Expense(amount, desc, cat if cat in valid else OTHER, "expense", days_ago, **extra))
     return out

@@ -287,3 +287,22 @@ async def test_tags_repeat_and_digest_setting_through_api(client):
     assert (await c.delete(f"/api/recurring/{rules[0]['id']}", headers=H())).status == 200
     assert (await c.post("/api/settings", headers=H(), json={"digest": False})).status == 200
     assert (await (await c.get("/api/settings", headers=H())).json())["digest"] is False
+
+
+async def test_own_categories_through_api(client):
+    c, db = client
+    r = await c.post("/api/categories", headers=H(), json={"name": "питомцы", "icon": "🐶", "keywords": "Корм"})
+    assert r.status == 200
+    cid = (await r.json())["id"]
+    assert (await c.post("/api/categories", headers=H(), json={"name": "Питомцы", "icon": "🐱"})).status == 409
+    assert (await c.post("/api/categories", headers=H(), json={"name": "Продукты", "icon": "🐱"})).status == 409
+    assert (await c.post("/api/categories", headers=H(), json={"name": "", "icon": "🐱"})).status == 400
+    await c.post("/api/records", headers=H(), json={"text": "корм 30"})
+    assert (await db.last(5, 1))[0].category == "Питомцы"
+    assert (await c.put("/api/budgets", headers=H(), json={"category": "Питомцы", "limit": 100})).status == 200
+    s = await (await c.get("/api/summary?period=day", headers=H())).json()
+    assert "Питомцы" in s["all_categories"] and s["custom_categories"][0]["icon"] == "🐶" and s["balance"] == -30
+    assert (await c.patch(f"/api/categories/{cid}", headers=H(), json={"name": "Кот", "icon": "🐱"})).status == 200
+    assert (await db.last(5, 1))[0].category == "Кот"
+    assert (await c.delete(f"/api/categories/{cid}", headers=H())).status == 200
+    assert (await db.last(5, 1))[0].category == "Прочее"

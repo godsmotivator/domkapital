@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, kind_for_category
+from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
 from .currencies import SYMBOLS
 from .config import Settings
 from .db import Database, Row
@@ -173,6 +173,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         except (KeyError, ValueError):
             return None
 
+    async def custom_names(uid: int) -> list[str]:
+        return [c["name"] for c in await db.categories(uid)]
+
     # ---- overview -------------------------------------------------------------
     @routes.get("/api/summary")
     async def summary(request: web.Request):
@@ -213,12 +216,13 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
             "saved": saved, "savings_total": await db.savings_total(uid),
+            "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
             "top": [rec_json(r, tz) for r in await db.top(uid, since, until, 5)],
             "budgets": budgets, "tags": [{"name": t, "amount": a, "count": n}
-                                          for t, a, n in await db.tag_stats(uid, since, until)], "all_categories": ALL_CATEGORIES, "income_category": INCOME,
+                                          for t, a, n in await db.tag_stats(uid, since, until)], "all_categories": ALL_CATEGORIES + await custom_names(uid), "income_category": INCOME,
         })
 
     # ---- history --------------------------------------------------------------
@@ -242,7 +246,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         limit = int_param(request, "limit", 30, 1, 100)
         flt = dict(q=request.query.get("q", "").strip()[:100],
                    kind=kind if kind in ("expense", "income", "saving") else None,
-                   category=category if category in VALID_CATEGORIES else None, since=since, until=until,
+                   category=category if category in VALID_CATEGORIES or category in await custom_names(uid) else None, since=since, until=until,
                    min_amount=float_param(request, "min"), max_amount=float_param(request, "max"))
         rows = await db.search(uid, limit=limit + 1, offset=int_param(request, "skip", 0, 0, 100000), **flt)
         return web.json_response({"records": [rec_json(r, tz) for r in rows[:limit]], "has_more": len(rows) > limit,
@@ -266,15 +270,17 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             repeat = parse_command(text)
             if repeat:
                 text = repeat[2]
+            custom = await db.categories(uid)
             items = parse_simple(text)
             if items is None and llm and text:
                 try:
-                    items = await llm.parse_expenses(text)
+                    items = await llm.parse_expenses(text, [c["name"] for c in custom])
                 except Exception as e:
                     log.warning("LLM parse failed (api): %s", e)
                     return web.json_response({"error": "parse_failed"}, status=422)
             if not items:
                 return web.json_response({"error": "no_amounts"}, status=422)
+            items = apply_custom(items, custom)
             now = datetime.now(timezone.utc)
             if repeat:
                 if await create_rules(db, rates, settings.timezone, uid, repeat[0], repeat[1], items, tags, note) is None:
@@ -296,7 +302,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         kind = body.get("kind") if body.get("kind") in ("income", "saving", "unsave") else "expense"
         description = str(body.get("description") or "").strip()[:100].lower()
         category = {"income": INCOME, "saving": SAVINGS, "unsave": UNSAVINGS}.get(kind, body.get("category"))
-        if not (0 < amount < 1e12) or category not in VALID_CATEGORIES:
+        if not (0 < amount < 1e12) or not (category in VALID_CATEGORIES or category in await custom_names(uid)):
             return web.json_response({"error": "bad_request"}, status=400)
         code = str(body.get("currency") or "").upper()
         code = code if code in SYMBOLS and code != "GEL" else None
@@ -370,7 +376,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         fields: dict = {}
         if "category" in body:
             cat = body["category"]
-            if cat not in VALID_CATEGORIES:
+            if cat not in VALID_CATEGORIES and cat not in await custom_names(uid):
                 return web.json_response({"error": "bad_category"}, status=400)
             fields["category"] = cat
         if "amount" in body:
@@ -417,7 +423,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             category, limit = body["category"], float(body["limit"])
         except (ValueError, KeyError, TypeError):
             return web.json_response({"error": "bad_request"}, status=400)
-        if category not in ALL_CATEGORIES or not (0 <= limit < 1e12):
+        if category not in ALL_CATEGORIES + await custom_names(request["uid"]) or not (0 <= limit < 1e12):
             return web.json_response({"error": "bad_request"}, status=400)
         await db.set_budget(request["uid"], category, round(limit, 2))
         return web.json_response({"ok": True})
@@ -429,7 +435,54 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         holdings = await valuate(await db.holdings(uid), rates)
         return web.json_response({
             "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
-            "total": await db.savings_total(uid), "holdings": holdings, "all_categories": ALL_CATEGORIES})
+            "total": await db.savings_total(uid), "holdings": holdings, "custom_categories": await db.categories(uid),
+            "all_categories": ALL_CATEGORIES + await custom_names(uid)})
+
+    async def category_fields(request: web.Request, own_id: int | None = None):
+        """Validated (name, icon, keywords) from the body, or an error response."""
+        uid = request["uid"]
+        try:
+            body = await request.json()
+            name = " ".join(str(body["name"]).split())[:24]
+            icon = str(body["icon"]).strip()[:8]
+            keywords = ", ".join(w.strip().lower() for w in str(body.get("keywords") or "").split(",") if w.strip())[:200]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not name or not icon:
+            return web.json_response({"error": "bad_request"}, status=400)
+        taken = [c.lower() for c in VALID_CATEGORIES]
+        taken += [c["name"].lower() for c in await db.categories(uid) if c["id"] != own_id]
+        if name.lower() in taken:
+            return web.json_response({"error": "duplicate"}, status=409)
+        return name[0].upper() + name[1:], icon, keywords
+
+    @routes.post("/api/categories")
+    async def category_add(request: web.Request):
+        fields = await category_fields(request)
+        if isinstance(fields, web.Response):
+            return fields
+        if len(await db.categories(request["uid"])) >= 40:
+            return web.json_response({"error": "too_many"}, status=400)
+        cat_id = await db.add_category(request["uid"], *fields)
+        return web.json_response({"id": cat_id, "name": fields[0], "icon": fields[1], "keywords": fields[2]})
+
+    @routes.patch("/api/categories/{cid}")
+    async def category_edit(request: web.Request):
+        cid = request.match_info["cid"]
+        if not cid.isdigit():
+            return web.json_response({"error": "bad_id"}, status=400)
+        fields = await category_fields(request, int(cid))
+        if isinstance(fields, web.Response):
+            return fields
+        ok = await db.update_category(request["uid"], int(cid), *fields)
+        return web.json_response({"id": int(cid), "name": fields[0], "icon": fields[1], "keywords": fields[2]},
+                                 status=200 if ok else 404)
+
+    @routes.delete("/api/categories/{cid}")
+    async def category_delete(request: web.Request):
+        cid = request.match_info["cid"]
+        ok = cid.isdigit() and await db.delete_category(request["uid"], int(cid))
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     @routes.get("/api/recurring")
     async def recurring_list(request: web.Request):

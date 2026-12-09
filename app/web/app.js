@@ -15,7 +15,7 @@ const KIND_TITLE = {expense: "Расход", income: "Доход", saving: "В �
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 const S = {
-  page: "overview", period: "month", back: 0, sum: null, cur: "₾", cats: [], today: null,
+  page: "overview", period: "day", back: 0, custom: [], saved: {overview: {period: "day", back: 0}, history: {period: "month", back: 0}}, sum: null, cur: "₾", cats: [], today: null,
   view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
   hist: {q: "", kind: "", category: "", from: "", to: "", min: "", max: "", adv: false, totals: null, items: [], more: false, loading: false}, currencies: null,
 };
@@ -93,6 +93,99 @@ function field(label, input, cls) {
 function input(type, value, attrs = {}) {
   const i = el("input"); i.type = type; i.value = value ?? ""; Object.assign(i, attrs); return i;
 }
+/* ---------- own categories ---------- */
+const BUILTIN_ICONS = {...ICONS};
+const PALETTE = ["#e11d48", "#0d9488", "#7c3aed", "#ca8a04", "#2563eb", "#c026d3", "#65a30d", "#ea580c", "#0891b2", "#be123c", "#4f46e5", "#15803d"];
+const ICON_SET = [
+  ["Еда и напитки", "🍎 🥦 🍞 🥩 🐟 🧀 🍕 🍔 🌭 🥗 🍣 🍜 🍰 🍫 🍦 🍷 🍺 🥤 🧃 🍵"],
+  ["Дом", "🛋️ 🛏️ 🚿 🧹 🧺 🧽 💡 🔌 💧 🔥 🔧 🔨 🪛 🪴 🖼️ 🔑 🧯 📦"],
+  ["Семья и дети", "👶 🧸 🍼 🎒 🧒 👵 👨‍👩‍👧 💍 💐 🎂 🎓 🪁"],
+  ["Питомцы", "🐶 🐱 🐠 🐦 🐹 🐰 🦴 🐾"],
+  ["Транспорт и поездки", "🚗 🚌 🚇 🚲 🛴 🏍️ ⛽ 🅿️ 🛞 ✈️ 🚆 🚢 🏨 🧳 🗺️ 🏖️"],
+  ["Покупки и красота", "👗 👟 👜 🕶️ ⌚ 💄 💅 💇 🧴 🪒 💎 🛍️"],
+  ["Здоровье и спорт", "🦷 👓 💉 🩺 🧘 🏋️ ⚽ 🏀 🎾 🏊 🚴 🥊"],
+  ["Отдых и хобби", "🎮 🎧 🎸 🎤 🎨 📷 🎲 🎣 🏕️ 🎟️ 🎭 🎳 🪩 🌱"],
+  ["Работа и деньги", "💼 💻 🖨️ 📈 🏦 💳 🧮 ✏️ 📎 🧾 ⚖️ 🏛️"],
+  ["Разное", "❤️ ⭐ 🎉 🙏 ⛪ 🤝 🚬 🌍 📮 🔔 ☂️ 🧩"],
+];
+function applyCustom(list) {
+  if (!list) return;
+  for (const c of S.custom) if (!list.some(x => x.name === c.name)) { delete ICONS[c.name]; delete COLORS[c.name]; }
+  S.custom = list;
+  for (const c of list) { ICONS[c.name] = c.icon; COLORS[c.name] = PALETTE[c.id % PALETTE.length]; }
+}
+const builtinNames = () => Object.keys(BUILTIN_ICONS).filter(n => !EXTRA.includes(n) && n !== "Из копилки");
+async function reloadCategories() {
+  const r = await api("/api/summary?period=day");
+  applyCustom(r.custom_categories); S.cats = r.all_categories;
+}
+/* name + icon picker; icons already taken by other categories cannot be chosen again */
+function catEditor(existing, onDone) {
+  const box = el("div", "adv"), name = input("text", existing ? existing.name : "", {maxLength: 24, placeholder: "Например: Питомцы"});
+  const words = input("text", existing ? existing.keywords : "", {placeholder: "корм, ветеринар", autocapitalize: "off"});
+  const taken = new Set(Object.entries(ICONS).filter(([n]) => !existing || n !== existing.name).map(([, i]) => i));
+  let icon = existing ? existing.icon : ICON_SET.flatMap(g => g[1].split(" ")).find(i => !taken.has(i));
+  box.append(field("Название категории", name), field("Слова-подсказки через запятую (необязательно)", words));
+  const lib = el("div", "iconlib");
+  for (const [title, icons] of ICON_SET) {
+    lib.append(el("div", "hint", title));
+    const grid = el("div", "icons");
+    for (const i of icons.split(" ")) {
+      const b = el("button", i === icon ? "on" : "", i); b.type = "button"; b.disabled = taken.has(i);
+      b.onclick = () => { lib.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); icon = i; haptic("tap"); };
+      grid.append(b);
+    }
+    lib.append(grid);
+  }
+  box.append(lib);
+  const save = el("button", "btn", existing ? "Сохранить категорию" : "Создать категорию"); save.type = "button";
+  save.onclick = async () => {
+    if (!name.value.trim()) return toast("Введите название");
+    save.disabled = true;
+    try {
+      const body = {name: name.value, icon, keywords: words.value};
+      const saved = await send(existing ? "PATCH" : "POST", existing ? "/api/categories/" + existing.id : "/api/categories", body);
+      await reloadCategories(); haptic("success"); onDone(saved);
+    } catch (e) { toast(e.message === "duplicate" ? "Такая категория уже есть" : "Не получилось сохранить"); }
+    finally { save.disabled = false; }
+  };
+  box.append(save);
+  if (existing) {
+    const del = el("button", "btn danger", "Удалить категорию"); del.type = "button"; let sure = false;
+    del.onclick = async () => {
+      if (!sure) { sure = true; del.textContent = "Точно удалить? Записи перейдут в «Прочее»"; return; }
+      try { await send("DELETE", "/api/categories/" + existing.id); await reloadCategories(); haptic("success"); onDone(null); }
+      catch (e) { toast("Не получилось удалить"); }
+    };
+    box.append(del);
+  }
+  return box;
+}
+function openCategories() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Категории"));
+    const body = el("div"); sh.append(body);
+    const list = () => {
+      body.replaceChildren(el("div", "hint", "Свои категории"));
+      const card = el("div", "card flush");
+      if (!S.custom.length) card.append(el("div", "empty", "Своих категорий пока нет."));
+      for (const c of S.custom) {
+        const row = el("button", "rec"), ico = el("div", "ico", c.icon), main = el("div", "main");
+        ico.style.background = color(c.name) + "26";
+        main.append(el("div", "d", c.name), el("div", "m", c.keywords || "нажмите, чтобы изменить"));
+        row.append(ico, main); row.onclick = () => edit(c); card.append(row);
+      }
+      const add = el("button", "btn", "＋ Новая категория"); add.onclick = () => edit(null);
+      body.append(card, add, el("div", "hint", "Встроенные: " + builtinNames().map(n => BUILTIN_ICONS[n] + " " + n).join(", ")));
+    };
+    const edit = c => {
+      const back = el("button", "more", "‹ К списку"); back.onclick = list;
+      body.replaceChildren(back, catEditor(c, () => { list(); refresh(true); }));
+    };
+    reloadCategories().then(list).catch(() => toast("Не удалось загрузить"));
+  });
+}
+
 function catChips(selected, onPick, list) {
   const box = el("div", "cats");
   for (const c of list || S.cats) {
@@ -101,6 +194,18 @@ function catChips(selected, onPick, list) {
     b.onclick = () => { box.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); onPick(c); haptic("tap"); };
     box.append(b);
   }
+  const add = el("button", "newcat"); add.type = "button"; add.append(el("span", "", "＋"), el("span", "", "Новая"));
+  add.onclick = () => {
+    if (add.editor) { add.editor.remove(); add.editor = null; return; }
+    add.editor = catEditor(null, saved => {
+      add.editor.remove(); add.editor = null;
+      const b = el("button"); b.type = "button"; b.append(el("span", "", saved.icon), el("span", "", saved.name));
+      b.onclick = () => { box.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); onPick(saved.name); };
+      box.insertBefore(b, add); b.onclick(); toast("Категория создана");
+    });
+    box.after(add.editor);
+  };
+  box.append(add);
   return box;
 }
 const num = v => parseFloat(String(v).replace(/\s/g, "").replace(",", "."));
@@ -327,11 +432,12 @@ function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
   const vb = el("button", "viewcur", vsym() + " ▾"); vb.onclick = openViewPicker; hero.append(vb);
-  hero.append(el("div", "muted", "Расходы"), el("div", "big", "−" + money(s.expense)));
-  const sub = el("div", "sub"); const bal = s.income - s.expense;
-  const inc = el("span", "", "Доходы "); inc.append(Object.assign(el("b", "pos", "+" + fmt(V(s.income)))));
-  const bl = el("span", "", "Баланс "); bl.append(el("b", bal >= 0 ? "pos" : "neg", (bal >= 0 ? "+" : "−") + fmt(V(Math.abs(bal)))));
-  sub.append(inc, bl); hero.append(sub);
+  const bal = s.balance;
+  hero.append(el("div", "muted", "Баланс"), el("div", "big" + (bal < 0 ? " neg" : ""), (bal < 0 ? "−" : "") + money(Math.abs(bal))));
+  const sub = el("div", "sub");
+  const ex = el("span", "", "Расходы "); ex.append(el("b", "", "−" + money(s.expense)));
+  const inc = el("span", "", "Доходы "); inc.append(el("b", "pos", "+" + money(s.income)));
+  sub.append(ex, inc); hero.append(sub);
   if (s.prev && s.prev.expense > 0 && s.expense > 0) {
     const pct = (s.expense - s.prev.expense) / s.prev.expense * 100;
     const d = el("div", "delta " + (pct > 0 ? "neg" : "pos"),
@@ -351,7 +457,7 @@ function renderOverview(s, recent) {
     root.append(el("div", "label", "Последние записи"));
     const rc = el("div", "card flush"); recent.forEach(r => rc.append(recRow(r, true))); root.append(rc);
     const all = el("button", "more", "Вся история");
-    all.onclick = () => { S.period = "all"; S.back = 0; S.hist.q = ""; S.hist.kind = ""; S.hist.category = ""; setPage("history"); };
+    all.onclick = () => { S.hist.q = ""; S.hist.kind = ""; S.hist.category = ""; setPage("history", {period: "all", back: 0}); };
     root.append(all);
   }
 
@@ -363,7 +469,7 @@ function renderOverview(s, recent) {
     for (const c of s.categories) {
       const l = el("button", "leg"), dot = el("span", "dot"); dot.style.background = color(c.name);
       l.append(dot, el("span", "n", c.name), el("span", "v", Math.round(c.share * 100) + "% · " + fmt(V(c.amount))));
-      l.onclick = () => { S.hist.category = c.name; S.hist.kind = "expense"; setPage("history"); };
+      l.onclick = () => { S.hist.category = c.name; S.hist.kind = "expense"; setPage("history", {period: S.period, back: S.back}); };
       legend.append(l);
     }
     row.append(donut(s.categories, s.expense), legend); cc.append(row);
@@ -375,7 +481,7 @@ function renderOverview(s, recent) {
     const card = el("div", "card"), box = el("div", "tagchips");
     for (const t of s.tags) {
       const b = el("button", "chip", "#" + t.name + " · " + money(t.amount));
-      b.onclick = () => { S.hist.q = "#" + t.name; $("q").value = S.hist.q; S.hist.kind = ""; S.hist.category = ""; setPage("history"); };
+      b.onclick = () => { S.hist.q = "#" + t.name; $("q").value = S.hist.q; S.hist.kind = ""; S.hist.category = ""; setPage("history", {period: S.period, back: S.back}); };
       box.append(b);
     }
     card.append(box); root.append(card);
@@ -531,7 +637,7 @@ function openViewPicker() {
 async function loadPiggy(quiet) {
   try {
     const [sum, rec] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100")]);
-    S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today;
+    S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
     const key = "piggy|" + JSON.stringify([sum, rec]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;
@@ -677,7 +783,9 @@ async function renderMore() {
   const dg = el("label", "row"), box = input("checkbox", ""); box.checked = st.digest;
   box.onchange = async () => { try { await send("POST", "/api/settings", {digest: box.checked}); toast(box.checked ? "Итог недели включён" : "Итог недели выключен"); } catch (e) { box.checked = !box.checked; toast("Не получилось сохранить"); } };
   dg.append(el("span", "", "Итог недели в чат (вс, 20:00)"), box);
-  card.append(r1, r2, vrow, lim, rec, dg); root.append(card);
+  const cats = el("button", "linkrow"); cats.append(el("span", "", "🗂 Категории"), el("span", "muted", "›"));
+  cats.onclick = openCategories;
+  card.append(cats, r1, r2, vrow, lim, rec, dg); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
@@ -702,7 +810,9 @@ function renderHeader() {
 $("prev").onclick = () => { S.back += 1; haptic("tap"); refresh(); };
 $("next").onclick = () => { if (S.back > 0) { S.back -= 1; haptic("tap"); refresh(); } };
 
-function setPage(p) {
+function setPage(p, target) {
+  if (S.saved[S.page]) S.saved[S.page] = {period: S.period, back: S.back};
+  if (S.saved[p]) { const t = target || S.saved[p]; S.period = t.period; S.back = t.back; S.sum = null; }
   S.page = p;
   for (const id of ["overview", "history", "piggy", "limits", "more"]) $("page-" + id).hidden = id !== p;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.page === p));
@@ -719,7 +829,7 @@ async function loadSummary(quiet) {
       api("/api/summary?period=" + S.period + "&back=" + S.back),
       wantRecent ? api("/api/records?period=all&limit=5") : Promise.resolve(null),
     ]);
-    S.sum = sum; S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today;
+    S.sum = sum; S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
     const key = S.page + "|" + JSON.stringify([sum, rec]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;

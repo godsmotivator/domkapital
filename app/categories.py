@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 OTHER = "Прочее"
 INCOME = "Доход"
 SAVINGS = "Копилка"            # money put aside (kind "saving")
@@ -50,3 +52,37 @@ EXTRA_CATEGORIES = [INCOME, SAVINGS, UNSAVINGS]
 
 def kind_for_category(category: str) -> str:
     return {INCOME: "income", SAVINGS: "saving", UNSAVINGS: "unsave"}.get(category, "expense")
+
+
+# --- the user's own categories ------------------------------------------------
+def _norm(text: str) -> str:
+    return text.lower().replace("ё", "е")
+
+
+def match_custom(description: str, custom: list[dict]) -> str | None:
+    """Find the user's category by its name or hint words («садик, игрушки») at the start of a word."""
+    words = [w.strip(".,!?:;«»") for w in _norm(description).split()]
+    for c in custom:
+        for hint in [c["name"], *c.get("keywords", "").split(",")]:
+            hint = _norm(hint.strip())
+            if not hint:
+                continue
+            if " " in hint:
+                if hint in _norm(description):
+                    return c["name"]
+                continue
+            stem = hint[:-1] if len(hint) > 4 else hint  # «аренда» also matches «аренду»
+            if any(w.startswith(stem) if len(stem) > 3 else w == stem for w in words):
+                return c["name"]
+    return None
+
+
+def apply_custom(items: list, custom: list[dict]) -> list:
+    """Own categories win over the built-in guess for expenses."""
+    if not custom:
+        return items
+    out = []
+    for e in items:
+        name = match_custom(e.description, custom) if e.kind == "expense" else None
+        out.append(replace(e, category=name) if name else e)
+    return out

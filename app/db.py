@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from .categories import kind_for_category
+from .categories import OTHER, kind_for_category
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS expenses (
@@ -55,6 +55,13 @@ CREATE TABLE IF NOT EXISTS recurring (
     period TEXT NOT NULL,
     day INTEGER NOT NULL,
     next_date TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    keywords TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY,
@@ -273,6 +280,54 @@ class Database:
             "INSERT INTO user_settings(user_id, last_digest) VALUES (?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
         await self.conn.commit()
+
+    # --- own categories --------------------------------------------------------
+    async def categories(self, user_id: int) -> list[dict]:
+        cur = await self.conn.execute(
+            "SELECT id, name, icon, keywords FROM categories WHERE user_id=? ORDER BY id", (user_id,))
+        return [{"id": i, "name": n, "icon": ic, "keywords": k} for i, n, ic, k in await cur.fetchall()]
+
+    async def add_category(self, user_id: int, name: str, icon: str, keywords: str = "") -> int:
+        cur = await self.conn.execute(
+            "INSERT INTO categories(user_id, name, icon, keywords) VALUES (?,?,?,?)", (user_id, name, icon, keywords))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def update_category(self, user_id: int, cat_id: int, name: str, icon: str, keywords: str) -> bool:
+        """Renaming carries the records, limits and repeating payments over to the new name."""
+        cur = await self.conn.execute("SELECT name FROM categories WHERE id=? AND user_id=?", (cat_id, user_id))
+        row = await cur.fetchone()
+        if not row:
+            return False
+        await self.conn.execute("UPDATE categories SET name=?, icon=?, keywords=? WHERE id=?",
+                                (name, icon, keywords, cat_id))
+        if row[0] != name:
+            for table in ("expenses", "trash", "recurring", "budgets"):
+                await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
+                                        (name, user_id, row[0]))
+        await self.conn.commit()
+        return True
+
+    async def delete_category(self, user_id: int, cat_id: int) -> bool:
+        """Records stay: they move to «Прочее»; the limit of the removed category goes away."""
+        cur = await self.conn.execute("SELECT name FROM categories WHERE id=? AND user_id=?", (cat_id, user_id))
+        row = await cur.fetchone()
+        if not row:
+            return False
+        for table in ("expenses", "trash", "recurring"):
+            await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
+                                    (OTHER, user_id, row[0]))
+        await self.conn.execute("DELETE FROM budgets WHERE user_id=? AND category=?", (user_id, row[0]))
+        await self.conn.execute("DELETE FROM categories WHERE id=?", (cat_id,))
+        await self.conn.commit()
+        return True
+
+    async def balance(self, user_id: int, until_iso: str = "9999-12-31") -> float:
+        """Money on hand by that moment: all income minus all expenses minus what sits in the piggy bank."""
+        cur = await self.conn.execute(
+            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount ELSE -amount END),0) "
+            "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
+        return round(float((await cur.fetchone())[0]), 2)
 
     # --- settings & budgets --------------------------------------------------
     async def get_tz(self, user_id: int) -> str | None:
