@@ -182,3 +182,5 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .icons button.on { outline: 2px solid var(--accent); }
 .icons button:disabled { opacity: .18; filter: grayscale(1); }
 .cats button.newcat { opacity: .75; }
+.hero .spancap { font-size: 12px; margin-top: 10px; }
+.hero .spancap + .sub { margin-top: 2px; }

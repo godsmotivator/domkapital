@@ -434,14 +434,17 @@ function renderOverview(s, recent) {
   const vb = el("button", "viewcur", vsym() + " ▾"); vb.onclick = openViewPicker; hero.append(vb);
   const bal = s.balance;
   hero.append(el("div", "muted", "Баланс"), el("div", "big" + (bal < 0 ? " neg" : ""), (bal < 0 ? "−" : "") + money(Math.abs(bal))));
+  const span = s.period === "all" ? "За всё время" : s.back === 0 ? {day: "За сегодня", week: "За эту неделю", month: "За этот месяц", year: "За этот год"}[s.period] : "За " + s.label;
+  hero.append(el("div", "muted spancap", span));
   const sub = el("div", "sub");
   const ex = el("span", "", "Расходы "); ex.append(el("b", "", "−" + money(s.expense)));
   const inc = el("span", "", "Доходы "); inc.append(el("b", "pos", "+" + money(s.income)));
   sub.append(ex, inc); hero.append(sub);
   if (s.prev && s.prev.expense > 0 && s.expense > 0) {
     const pct = (s.expense - s.prev.expense) / s.prev.expense * 100;
-    const d = el("div", "delta " + (pct > 0 ? "neg" : "pos"),
-      (pct > 0 ? "▲ на " : "▼ на ") + Math.abs(Math.round(pct)) + "% " + (pct > 0 ? "больше" : "меньше") + ", чем в периоде «" + s.prev.label + "»");
+    const was = s.period === "day" && s.back === 0 ? "вчера" : "в периоде «" + s.prev.label + "»";
+    const d = Math.round(pct) === 0 ? el("div", "delta muted", "Расходы примерно как " + was) : el("div", "delta " + (pct > 0 ? "neg" : "pos"),
+      (pct > 0 ? "▲ на " : "▼ на ") + Math.abs(Math.round(pct)) + "% " + (pct > 0 ? "больше" : "меньше") + ", чем " + was);
     hero.append(d);
   } else if (s.prev && s.prev.expense === 0 && s.expense > 0) {
     hero.append(el("div", "delta muted", "В прошлом периоде расходов не было"));
