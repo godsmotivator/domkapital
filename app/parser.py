@@ -13,12 +13,12 @@ from .categories import INCOME, SAVINGS, UNSAVINGS, categorize
 from .currencies import extract_currency
 
 _SPLIT = re.compile(r"\s*(?:(?<!\d),|,(?!\d)|;|\n|\s+и\s+|\s+\+\s+)\s*", re.IGNORECASE)
-_NUM = r"\d+(?:[.,]\d{1,2})?"
+_NUM = r"\d+(?:[.,]\d{1,8})?"
 _CURWORDS = r"(?:руб\w*|р|₽|\$|€|usd|eur|евро|долл\w*|лари|лар\w*|лап|ла|gel|₾)"
 _CUR = rf"(?:\s*{_CURWORDS})?\.?"
 # "кофе 8", "кофе 8.5 руб", "8 кофе", "кофе 1 200"
 _PART = re.compile(
-    rf"^(?:(?P<t1>[^\d]+?)\s+(?P<a1>\d+(?:[  ]\d{{3}})*(?:[.,]\d{{1,2}})?)|(?P<a2>{_NUM})\s+(?P<t2>[^\d]+?))"
+    rf"^(?:(?P<t1>[^\d]+?)\s+(?P<a1>\d+(?:[  ]\d{{3}})*(?:[.,]\d{{1,8}})?)|(?P<a2>{_NUM})\s+(?P<t2>[^\d]+?))"
     rf"{_CUR}$",
     re.IGNORECASE,
 )

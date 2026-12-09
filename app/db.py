@@ -154,6 +154,15 @@ class Database:
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         return float((await cur.fetchone())[0])
 
+    async def holdings(self, user_id: int) -> list[tuple[str | None, float, float]]:
+        """What the piggy bank holds, per currency: (code or None for the base currency, quantity, cost in base)."""
+        cur = await self.conn.execute(
+            "SELECT currency, SUM(CASE kind WHEN 'saving' THEN COALESCE(orig_amount, amount) "
+            "ELSE -COALESCE(orig_amount, amount) END), "
+            "SUM(CASE kind WHEN 'saving' THEN amount ELSE -amount END) "
+            "FROM expenses WHERE user_id=? AND kind IN ('saving','unsave') GROUP BY currency", (user_id,))
+        return [(c, float(q), float(cost)) for c, q, cost in await cur.fetchall() if abs(q) > 1e-9]
+
     # --- settings & budgets --------------------------------------------------
     async def get_tz(self, user_id: int) -> str | None:
         cur = await self.conn.execute("SELECT tz FROM user_settings WHERE user_id=?", (user_id,))

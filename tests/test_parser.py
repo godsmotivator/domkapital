@@ -153,3 +153,14 @@ def test_currency_rate_and_piggy(text, amount, desc, kind, cur, rate):
 
 def test_two_currencies_in_one_item_goes_to_llm():
     assert parse_simple("кофе 5 usd 3 eur") is None
+
+
+@pytest.mark.parametrize("text,amount,cur", [
+    ("в копилку 0.005 btc", 0.005, "BTC"),
+    ("копилка 0,25 эфира", 0.25, "ETH"),
+    ("отложил 100 usdt", 100, "USDT"),
+    ("в копилку 2 биткоина по курсу 130000", 2, "BTC"),
+])
+def test_crypto_amounts(text, amount, cur):
+    e = parse_simple(text)[0]
+    assert (e.amount, e.currency, e.kind) == (amount, cur, "saving")

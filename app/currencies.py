@@ -4,7 +4,11 @@ from __future__ import annotations
 import re
 
 SYMBOLS = {"GEL": "₾", "USD": "$", "EUR": "€", "GBP": "£", "RUB": "₽", "TRY": "₺", "UAH": "₴",
-           "KZT": "₸", "AMD": "֏", "AZN": "₼"}
+           "KZT": "₸", "AMD": "֏", "AZN": "₼",
+           "BTC": "₿", "ETH": "Ξ", "USDT": "USDT", "USDC": "USDC", "TON": "TON", "SOL": "SOL", "BNB": "BNB",
+           "XRP": "XRP", "LTC": "Ł", "DOGE": "DOGE"}
+CRYPTO = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether", "USDC": "usd-coin", "TON": "the-open-network",
+          "SOL": "solana", "BNB": "binancecoin", "XRP": "ripple", "LTC": "litecoin", "DOGE": "dogecoin"}
 SYMBOL_TO_CODE = {v: k for k, v in SYMBOLS.items()}
 BASE_BY_SYMBOL = {"₾": "GEL", "$": "USD", "€": "EUR", "₽": "RUB", "£": "GBP"}
 
@@ -20,6 +24,16 @@ _TOKENS = {
     "KZT": ("₸", r"kzt|тенге"),
     "AMD": ("֏", r"amd|драм\w*"),
     "AZN": ("₼", r"azn|манат\w*"),
+    "BTC": ("₿", r"btc|биткоин\w*|биткойн\w*|битк\w*"),
+    "ETH": ("Ξ", r"eth|эфир\w*|эфириум\w*"),
+    "USDT": ("USDT", r"usdt|тезер\w*"),
+    "USDC": ("USDC", r"usdc"),
+    "TON": ("TON", r"ton|тонкоин\w*"),
+    "SOL": ("SOL", r"sol|солан\w*"),
+    "BNB": ("BNB", r"bnb"),
+    "XRP": ("XRP", r"xrp|рипл\w*"),
+    "LTC": ("Ł", r"ltc|лайткоин\w*"),
+    "DOGE": ("DOGE", r"doge|догикоин\w*|доге"),
 }
 NUM = r"\d+(?:[.,]\d+)?"
 

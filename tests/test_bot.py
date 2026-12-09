@@ -193,3 +193,16 @@ async def test_piggy_category_button_flips_record(h):
     rec = (await db.last(5, 1))[0]
     await bot.press(f"setc:{rec.id}:12")   # ALL_CATEGORIES has 11 entries; then Доход, Копилка, Из копилки
     assert (await db.get(5, rec.id)).kind == "saving"
+
+
+async def test_crypto_in_piggy_with_holdings(h):
+    bot, db = h
+    reply = await bot.say("в копилку 0.01 btc по курсу 130000")
+    assert "1 300" in reply and "0.01" in reply
+    await bot.say("копилка 0.5 eth")
+    r = (await db.last(5, 1))[0]
+    assert (r.currency, r.orig_amount, r.rate, r.amount) == ("ETH", 0.5, 2.5, 1.25)
+    hold = {c: (q, cost) for c, q, cost in await db.holdings(5)}
+    assert hold["BTC"] == (0.01, 1300.0) and hold["ETH"] == (0.5, 1.25)
+    out = await bot.say("/piggy")
+    assert "BTC" in out and "вложено 1 300" in out and "ETH" in out

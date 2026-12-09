@@ -18,7 +18,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .llm import LLMClient
 from .parser import Expense, parse_simple
-from .rates import RateService, convert
+from .rates import RateService, convert, valuate
 from .periods import PERIODS, period_range
 from .tz import user_tz
 
@@ -28,7 +28,7 @@ HELP = (
     "Привет! Я Domkapital — бот учёта расходов и доходов.\n\n"
     "Пишите текстом или голосом:\n"
     "• кофе 8\n• такси 12 и продукты 64\n• вчера обед 350\n• +50000 зарплата\n"
-    "• в копилку 100 / из копилки 30\n• куртка 50 usd по курсу 2.7 (в другой валюте, курс по желанию)\n\n"
+    "• в копилку 100 / из копилки 30\n• в копилку 0.01 btc (крипта, курс подставится сам)\n• куртка 50 usd по курсу 2.7 (в другой валюте, курс по желанию)\n\n"
     "Команды:\n"
     "/stats — статистика (сегодня, неделя, месяц, год)\n"
     "/last — последние записи, их можно удалить\n"
@@ -42,6 +42,8 @@ HELP = (
 
 
 def fmt(amount: float) -> str:
+    if 0 < abs(amount) < 1:  # crypto quantities: 0.00512 BTC
+        return f"{amount:.8f}".rstrip("0").rstrip(".")
     s = f"{amount:,.2f}".replace(",", " ")
     return s.rstrip("0").rstrip(".") if "." in s else s
 
@@ -233,6 +235,19 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         rows = [r for r in await db.search(uid, limit=200) if r.kind in ("saving", "unsave")][:8]
         tz = await tz_of(uid)
         lines = [f"🐷 В копилке: {money(total)}"]
+        held = [h for h in await valuate(await db.holdings(uid), rates) if h["code"] != "GEL" or len(lines) > 99]
+        if held:
+            lines.append("\nСостав:")
+            for h in held:
+                line = f"{h['symbol']} {fmt(h['qty'])} {h['code']}"
+                if h["rate"]:
+                    sign = "+" if h["pnl"] >= 0 else "−"
+                    line += (f" — сейчас {fmt(h['rate'])} {cur} за 1, стоит {fmt(h['value'])} {cur} "
+                             f"(вложено {fmt(h['cost'])}, {sign}{fmt(abs(h['pnl']))})")
+                else:
+                    line += f" — курс недоступен, вложено {fmt(h['cost'])} {cur}"
+                lines.append(line)
+            lines.append("")
         for r in rows:
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m")
             sign = "+" if r.kind == "saving" else "−"

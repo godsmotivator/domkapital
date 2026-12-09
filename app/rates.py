@@ -5,10 +5,13 @@ import logging
 import time
 from dataclasses import dataclass
 
+from .currencies import CRYPTO, SYMBOLS
+
 import httpx
 
 log = logging.getLogger(__name__)
 NBG_URL = "https://nbg.gov.ge/gw/api/ct/monetarypolicy/currencies/en/json"
+COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
 ER_URL = "https://open.er-api.com/v6/latest/{base}"
 
 
@@ -31,7 +34,9 @@ class RateService:
         result = None
         try:
             async with self._client_factory() as client:
-                if self.base == "GEL":
+                if code in CRYPTO:
+                    result = await self._crypto(client, code)
+                elif self.base == "GEL":
                     result = await self._nbg(client, code)
                 if result is None:
                     result = await self._er(client, code)
@@ -51,6 +56,17 @@ class RateService:
                 if c.get("code") == code and c.get("rate"):
                     return float(c["rate"]) / float(c.get("quantity") or 1), "курс НБГ"
         return None
+
+    async def _crypto(self, client, code: str) -> tuple[float, str] | None:
+        """Price in USD from CoinGecko, converted to the base currency through the USD rate."""
+        r = await client.get(COINGECKO_URL, params={"ids": CRYPTO[code], "vs_currencies": "usd"})
+        if r.status_code != 200:
+            return None
+        usd = r.json().get(CRYPTO[code], {}).get("usd")
+        base_per_usd = await self.get("USD")
+        if not usd or base_per_usd is None:
+            return None
+        return float(usd) * base_per_usd[0], "курс CoinGecko"
 
     async def _er(self, client, code: str) -> tuple[float, str] | None:
         r = await client.get(ER_URL.format(base=self.base))
@@ -81,3 +97,20 @@ async def convert(e, rates: "RateService | None") -> Converted | None:
             return None
         rate, source = found
     return Converted(round(e.amount * rate, 2), e.currency, e.amount, rate, source)
+
+
+async def valuate(holdings, rates: "RateService | None") -> list[dict]:
+    """Add today's price to piggy holdings: value now and profit/loss against what was paid."""
+    out = []
+    for code, qty, cost in holdings:
+        if code is None:
+            out.append({"code": "GEL", "symbol": SYMBOLS["GEL"], "qty": qty, "cost": cost, "rate": 1.0,
+                        "value": qty, "pnl": 0.0, "source": "", "crypto": False})
+            continue
+        found = await rates.get(code) if rates else None
+        rate, source = found if found else (None, "курс недоступен")
+        value = qty * rate if rate else None
+        out.append({"code": code, "symbol": SYMBOLS.get(code, code), "qty": qty, "cost": cost, "rate": rate,
+                    "value": value, "pnl": (value - cost) if value is not None else None, "source": source,
+                    "crypto": code in CRYPTO})
+    return sorted(out, key=lambda h: -(h["value"] if h["value"] is not None else h["cost"]))

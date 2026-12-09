@@ -26,7 +26,7 @@ from .config import Settings
 from .db import Database, Row
 from .llm import LLMClient
 from .parser import parse_simple
-from .rates import RateService, convert
+from .rates import RateService, convert, valuate
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
@@ -250,7 +250,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.json_response({"added": len(items)})
         # structured entry from the form
         try:
-            amount = round(float(body.get("amount")), 2)
+            amount = round(float(body.get("amount")), 8)
         except (TypeError, ValueError):
             amount = 0
         kind = body.get("kind") if body.get("kind") in ("income", "saving", "unsave") else "expense"
@@ -349,6 +349,15 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.json_response({"error": "bad_request"}, status=400)
         await db.set_budget(request["uid"], category, round(limit, 2))
         return web.json_response({"ok": True})
+
+    @routes.get("/api/piggy")
+    async def piggy(request: web.Request):
+        uid = request["uid"]
+        tz = await user_tz(db, settings.timezone, uid)
+        holdings = await valuate(await db.holdings(uid), rates)
+        return web.json_response({
+            "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
+            "total": await db.savings_total(uid), "holdings": holdings, "all_categories": ALL_CATEGORIES})
 
     @routes.get("/api/rate")
     async def get_rate(request: web.Request):

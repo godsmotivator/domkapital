@@ -26,7 +26,7 @@ function el(tag, cls, text) {
   if (text != null) e.textContent = text;
   return e;
 }
-const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: 2});
+const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: Math.abs(n) < 1 ? 8 : 2});
 const money = n => fmt(n) + " " + S.cur;
 const color = c => COLORS[c] || "#94a3b8";
 const haptic = t => { try { if (tg && tg.HapticFeedback) t === "tap" ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
@@ -178,7 +178,7 @@ function openAdd(presetKind) {
 function textMode(box) {
   const t = input("text", "", {placeholder: "кофе 8 · такси 12 и продукты 64", autocomplete: "off", enterKeyHint: "send"});
   box.append(field("Напишите как в чате", t));
-  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «в копилку 100», «куртка 50 usd по курсу 2.7»"));
+  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «в копилку 100», «куртка 50 usd по курсу 2.7», «в копилку 0.01 btc»"));
   const go = el("button", "btn", "Добавить");
   const submit = async () => {
     const text = t.value.trim(); if (!text) return;
@@ -394,21 +394,40 @@ $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeou
 /* ---------- piggy bank ---------- */
 async function loadPiggy(quiet) {
   try {
-    const [sum, rec] = await Promise.all([api("/api/summary?period=all"), api("/api/records?kind=saving&period=all&limit=100")]);
+    const [sum, rec] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100")]);
     S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today;
-    const key = "piggy|" + JSON.stringify([sum.savings_total, rec]);
+    const key = "piggy|" + JSON.stringify([sum, rec]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;
     const root = $("page-piggy"); root.replaceChildren();
     const hero = el("div", "card hero piggy-hero");
-    hero.append(el("div", "pig", "🐷"), el("div", "big", money(sum.savings_total)), el("div", "muted", "сейчас в копилке"));
+    hero.append(el("div", "pig", "🐷"), el("div", "big", money(sum.total)), el("div", "muted", "сейчас в копилке"));
     const acts = el("div", "piggy-actions");
     const put = el("button", "btn", "＋ Пополнить"), take = el("button", "btn ghost", "− Снять");
     put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");
     acts.append(put, take); hero.append(acts); root.append(hero);
+    const foreign = sum.holdings.filter(h => h.code !== "GEL");
+    if (foreign.length) {
+      root.append(el("div", "label", "Состав и курсы"));
+      const hc = el("div", "card flush");
+      for (const h of foreign) {
+        const row = el("div", "rec"), main = el("div", "main");
+        main.append(el("div", "d", h.symbol + " " + fmt(h.qty) + " " + h.code),
+          el("div", "m", h.rate ? "курс " + fmt(Math.round(h.rate * 10000) / 10000) + " " + S.cur + " · " + h.source + " · вложено " + fmt(h.cost)
+                               : "курс сейчас недоступен · вложено " + money(h.cost)));
+        const right = el("div", "a"); right.style.textAlign = "right";
+        if (h.value != null) {
+          right.append(document.createTextNode(money(h.value)));
+          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + fmt(Math.abs(h.pnl)) + " " + S.cur);
+          p.style.fontSize = "12px"; right.append(p);
+        } else right.textContent = "—";
+        row.append(el("div", "ico", h.crypto ? "🪙" : "💵"), main, right); hc.append(row);
+      }
+      root.append(hc);
+    }
     root.append(el("div", "label", "История копилки"));
     const card = el("div", "card flush");
-    if (!rec.records.length) card.append(el("div", "empty", "Пока пусто. В чате можно написать «в копилку 100» или «копилка 50 usd по курсу 2.7»."));
+    if (!rec.records.length) card.append(el("div", "empty", "Пока пусто. В чате можно написать «в копилку 100» или «копилка 0.01 btc» (курс подставится сам) или «копилка 50 usd по курсу 2.7»."));
     rec.records.forEach(r => card.append(recRow(r, true)));
     root.append(card);
     if (rec.has_more) root.append(el("div", "hint", "Показаны последние 100 операций."));
