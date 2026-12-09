@@ -157,7 +157,11 @@ async def test_structured_add_and_edit(client):
     assert (new.amount, new.description) == (300.0, "театр") and new.created_at.startswith("2026-11-16T08:00")
     assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"amount": 0})).status == 400
     assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={})).status == 400
-    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"category": "Доход"})).status == 400
+    # picking «Доход» turns an expense into income, and any other category turns it back
+    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"category": "Доход"})).status == 200
+    assert (await db.get(5, rec.id)).kind == "income"
+    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"category": "Прочее"})).status == 200
+    assert (await db.get(5, rec.id)).kind == "expense"
 
 
 async def test_budgets_settings_export(client):

@@ -124,3 +124,18 @@ async def test_access_restriction():
     await bot.say("кофе 8")
     assert await db.last(5) == [] and bot.session.texts() == []
     await db.close()
+
+
+async def test_bonus_is_income_and_category_button_can_flip_kind(h):
+    bot, db = h
+    await bot.say("бонус 50")
+    rec = (await db.last(5, 1))[0]
+    assert rec.kind == "income" and rec.category == "Доход"
+    await bot.say("штука 5")
+    rec = (await db.last(5, 1))[0]
+    assert rec.kind == "expense"
+    await bot.press(f"setc:{rec.id}:11")  # last index = «Доход»
+    flipped = await db.get(5, rec.id)
+    assert (flipped.kind, flipped.category) == ("income", "Доход")
+    await bot.press(f"setc:{rec.id}:0")   # back to Продукты
+    assert (await db.get(5, rec.id)).kind == "expense"

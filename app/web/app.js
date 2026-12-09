@@ -119,7 +119,8 @@ function openEdit(r) {
     const date = input("date", r.date);
     let cat = r.category;
     sh.append(field("Сумма, " + S.cur, amount, "big"), field("Описание", desc));
-    if (r.kind !== "income") { sh.append(el("div", "hint", "Категория")); sh.append(catChips(cat, c => cat = c)); }
+    sh.append(el("div", "hint", "Категория (выберите «Доход», если это поступление)"));
+    sh.append(catChips(cat, c => cat = c, [...S.cats, "Доход"]));
     sh.append(field("Дата", date));
     const save = el("button", "btn", "Сохранить");
     save.onclick = async () => {

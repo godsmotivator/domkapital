@@ -278,7 +278,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
         fields: dict = {}
         if "category" in body:
             cat = body["category"]
-            if cat not in VALID_CATEGORIES or (row.kind == "income") != (cat == INCOME):
+            if cat not in VALID_CATEGORIES:
                 return web.json_response({"error": "bad_category"}, status=400)
             fields["category"] = cat
         if "amount" in body:

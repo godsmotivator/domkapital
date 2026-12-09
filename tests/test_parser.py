@@ -107,3 +107,8 @@ def test_no_control_characters_in_sources():
         if f.suffix in (".py", ".js", ".css", ".html"):
             bad = [c for c in f.read_text(encoding="utf-8") if ord(c) < 32 and c not in "\n\t\r"]
             assert not bad, f"{f}: {bad}"
+
+
+def test_bonus_is_income():
+    e = parse_simple("бонус 50")[0]
+    assert (e.kind, e.category, e.amount) == ("income", "Доход", 50.0)

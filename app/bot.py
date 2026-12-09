@@ -12,7 +12,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
 from aiohttp import web
 
 from .api import make_app
-from .categories import ALL_CATEGORIES, find_category
+from .categories import ALL_CATEGORIES, INCOME, find_category
 from .config import Settings, load_settings
 from .db import Database
 from .llm import LLMClient
@@ -279,7 +279,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         rec_id = int(cb.data.split(":", 1)[1])
         if await db.get(cb.from_user.id, rec_id) is None:
             return await cb.answer("Запись не найдена")
-        btns = [InlineKeyboardButton(text=c, callback_data=f"setc:{rec_id}:{i}") for i, c in enumerate(ALL_CATEGORIES)]
+        btns = [InlineKeyboardButton(text=("💰 " if c == INCOME else "") + c, callback_data=f"setc:{rec_id}:{i}")
+                for i, c in enumerate([*ALL_CATEGORIES, INCOME])]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
         await cb.answer()
@@ -290,7 +291,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             return
         _, rec_id, idx = cb.data.split(":")
         try:
-            cat = ALL_CATEGORIES[int(idx)]
+            cat = [*ALL_CATEGORIES, INCOME][int(idx)]
         except (ValueError, IndexError):
             return await cb.answer()
         row = await db.get(cb.from_user.id, int(rec_id))

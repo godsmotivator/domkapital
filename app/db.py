@@ -105,8 +105,10 @@ class Database:
         return await self.delete(user_id, rows[0].id) if rows else None
 
     async def set_category(self, user_id: int, rec_id: int, category: str) -> bool:
+        """Change the category; picking «Доход» turns the record into income, any other into an expense."""
+        kind = "income" if category == "Доход" else "expense"
         cur = await self.conn.execute(
-            "UPDATE expenses SET category=? WHERE id=? AND user_id=?", (category, rec_id, user_id))
+            "UPDATE expenses SET category=?, kind=? WHERE id=? AND user_id=?", (category, kind, rec_id, user_id))
         await self.conn.commit()
         return cur.rowcount > 0
 
@@ -192,7 +194,9 @@ class Database:
     async def update_record(self, user_id: int, rec_id: int, *, amount: float | None = None,
                             description: str | None = None, category: str | None = None,
                             created_at: str | None = None) -> bool:
-        fields = {"amount": amount, "description": description, "category": category, "created_at": created_at}
+        kind = None if category is None else ("income" if category == "Доход" else "expense")
+        fields = {"amount": amount, "description": description, "category": category, "kind": kind,
+                  "created_at": created_at}
         sets = [f"{k}=?" for k, v in fields.items() if v is not None]
         if not sets:
             return False
