@@ -41,7 +41,7 @@ def fmt(amount: float) -> str:
 
 def bar(share: float, width: int = 10) -> str:
     filled = max(1, round(share * width)) if share > 0 else 0
-    return "█" * filled + "░" * (width - filled)
+    return "🟦" * filled + "⬜" * (width - filled)
 
 
 def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Router:
@@ -142,7 +142,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             if rows:
                 lines.append("")
                 for c, s, n in rows:
-                    lines.append(f"{bar(s / expense)} {c}: {fmt(s)} ({s / expense * 100:.0f}%)")
+                    lines.append(f"{c}: {fmt(s)} {cur} ({s / expense * 100:.0f}%)
+{bar(s / expense)}")
         kb = [[InlineKeyboardButton(text=("• " if k == period else "") + v, callback_data=f"stats:{k}")
                for k, v in PERIODS.items()]]
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
@@ -247,7 +248,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         lines = ["🎯 Лимиты на месяц:"]
         for c, limit in budgets.items():
             spent = await db.spent_in_category(uid, c, since)
-            lines.append(f"{bar(min(spent / limit, 1))} {c}: {fmt(spent)} из {fmt(limit)} ({spent / limit * 100:.0f}%)")
+            lines.append(f"{c}: {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)
+{bar(min(spent / limit, 1))}")
         await msg.answer("\n".join(lines))
 
     # --- buttons under records -------------------------------------------------
