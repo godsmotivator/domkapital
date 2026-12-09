@@ -142,8 +142,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             if rows:
                 lines.append("")
                 for c, s, n in rows:
-                    lines.append(f"{c}: {fmt(s)} {cur} ({s / expense * 100:.0f}%)
-{bar(s / expense)}")
+                    lines.append(f"{c}: {fmt(s)} {cur} ({s / expense * 100:.0f}%)\n{bar(s / expense)}")
         kb = [[InlineKeyboardButton(text=("• " if k == period else "") + v, callback_data=f"stats:{k}")
                for k, v in PERIODS.items()]]
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
@@ -248,8 +247,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         lines = ["🎯 Лимиты на месяц:"]
         for c, limit in budgets.items():
             spent = await db.spent_in_category(uid, c, since)
-            lines.append(f"{c}: {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)
-{bar(min(spent / limit, 1))}")
+            lines.append(f"{c}: {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)\n{bar(min(spent / limit, 1))}")
         await msg.answer("\n".join(lines))
 
     # --- buttons under records -------------------------------------------------
