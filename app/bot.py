@@ -11,6 +11,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            InlineKeyboardMarkup, MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
+from . import bills
 from .api import make_app
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
@@ -38,6 +39,7 @@ HELP = (
     "/last — последние записи, их можно удалить\n"
     "/undo — отменить последнюю запись\n"
     "/piggy — копилка\n"
+    "/bills — список оплат (пример: «оплатить интернет 50 15 числа каждый месяц»)\n"
     "/repeat — повторяющиеся платежи (пример: «каждый месяц 5 числа аренда 1200»)\n"
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
@@ -138,6 +140,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     async def handle_text(msg: Message, text: str) -> None:
         clean, tags, note = extract_meta(text)
+        today = await bills.today_of(db, settings.timezone, msg.from_user.id)
+        plan = bills.parse_bill(clean, today)
+        if plan:
+            await add_bill(msg, plan)
+            return
         repeat = parse_command(clean)
         if repeat:
             clean = repeat[2]
@@ -158,6 +165,80 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
             await save(msg, items, tags, note)
+
+    async def add_bill(msg: Message, plan: dict) -> None:
+        uid = msg.from_user.id
+        custom = await db.categories(uid)
+        items = parse_simple(plan["rest"])
+        if items is None and llm and plan["rest"]:
+            try:
+                items = await llm.parse_expenses(plan["rest"], [c["name"] for c in custom])
+            except Exception as e:
+                log.warning("LLM parse failed (bill): %s", e)
+        if not items or plan["due"] is None:
+            await msg.answer("Чтобы добавить в список оплат, напишите что, сколько и когда:"+chr(10)+
+                             "«оплатить интернет 50 15 числа», «оплатить свет 80 до 20.12», "
+                             "«оплатить аренду 1200 5 числа каждый месяц».")
+            return
+        e = apply_custom(items[:1], custom)[0]
+        bill_id = await db.add_bill(uid, e.description, e.amount, e.category, plan["due"].isoformat(),
+                                    plan["period"], e.currency, e.rate)
+        days = (plan["due"] - await bills.today_of(db, settings.timezone, uid)).days
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Уже оплатил", callback_data=f"bpay:{bill_id}:{plan['due'].isoformat()}"),
+            InlineKeyboardButton(text="❌ Убрать", callback_data=f"bdel:{bill_id}")]])
+        await msg.answer(f"📅 В список оплат: {e.description} — {money(e.amount, e.currency)}"+chr(10)+
+                         f"Срок: {plan['due']:%d.%m} ({bills.when_text(days)}), {bills.PERIODS[plan['period']]}."+chr(10)+
+                         "Напомню за день и в день оплаты. Список: /bills", reply_markup=kb)
+
+    async def bills_view(uid: int) -> tuple[str, InlineKeyboardMarkup | None]:
+        rows = await bills.view(db, rates, settings.timezone, uid)
+        if not rows:
+            return ("Список оплат пуст."+chr(10)+"Добавить: «оплатить интернет 50 15 числа», "
+                    "«оплатить аренду 1200 5 числа каждый месяц».", None)
+        lines, kb = ["📅 Нужно оплатить:"], []
+        for i, b in enumerate(rows[:20], 1):
+            mark = "🔴" if b["days_left"] < 0 else "🟡" if b["days_left"] <= 3 else "⚪"
+            d = datetime.fromisoformat(b["due_date"]).strftime("%d.%m")
+            amount = money(b["amount"], b["currency"])
+            lines.append(f"{mark} {i}. {d} · {b['name']} — {amount} ({b['when']})")
+            kb.append([InlineKeyboardButton(text=f"✅ {i}. {b['name'][:18]}",
+                                            callback_data=f"bpay:{b['id']}:{b['due_date']}"),
+                       InlineKeyboardButton(text="❌", callback_data=f"bdel:{b['id']}")])
+        known = [b["base_amount"] for b in rows if b["base_amount"] is not None and b["days_left"] <= 30]
+        if known:
+            lines.append(chr(10)+f"В ближайшие 30 дней: {money(sum(known))}")
+        return chr(10).join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
+
+    @router.message(Command("bills", "pay"))
+    async def bills_cmd(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        text, kb = await bills_view(msg.from_user.id)
+        await msg.answer(text, reply_markup=kb)
+
+    @router.callback_query(F.data.startswith("bpay:"))
+    async def bill_pay_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        _, bill_id, due = cb.data.split(":")
+        status, info = await bills.pay(db, rates, settings.timezone, cb.from_user.id, int(bill_id), due)
+        if status != "ok":
+            return await cb.answer("Не узнал курс, оплатите из приложения" if status == "no_rate" else "Уже отмечено")
+        tail = f" Следующий срок {info['next']:%d.%m}." if info["next"] else ""
+        await cb.message.answer(f"✅ Оплачено и записано: {info['name']} — {money(info['amount'])}.{tail}",
+                                reply_markup=InlineKeyboardMarkup(
+                                    inline_keyboard=[row_buttons(info["record_id"], info["name"])]))
+        await cb.answer("Записал в расходы")
+
+    @router.callback_query(F.data.startswith("bdel:"))
+    async def bill_delete_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        ok = await db.delete_bill(cb.from_user.id, int(cb.data.split(":", 1)[1]))
+        if ok:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.answer("Убрано из списка" if ok else "Уже убрано")
 
     async def add_rules(msg: Message, period: str, day: int | None, items: list[Expense], tags: str, note: str) -> None:
         uid = msg.from_user.id

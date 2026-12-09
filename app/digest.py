@@ -55,6 +55,13 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
         lines += ["", "На следующей неделе по расписанию:"]
         lines += [f"• {date.fromisoformat(r['next_date']):%d.%m} {r['description']} — {_n(r['amount'])} {cur}"
                   for r in sorted(soon, key=lambda r: r["next_date"])]
+    bills = [b for b in await db.list_bills(user_id) if (date.fromisoformat(b["due_date"]) - today).days <= 7]
+    if bills:
+        lines += ["", "Нужно оплатить:"]
+        for b in bills:
+            money = f"{_n(b['amount'])} {b['currency'] or cur}"
+            late = " — просрочено" if date.fromisoformat(b["due_date"]) < today else ""
+            lines.append(f"• {date.fromisoformat(b['due_date']):%d.%m} {b['name']} — {money}{late}")
     return "\n".join(lines)
 
 

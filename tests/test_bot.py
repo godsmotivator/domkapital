@@ -234,3 +234,18 @@ async def test_own_category_in_chat_and_picker(h):
     rec = (await db.last(5, 1))[0]
     await bot.press(f"setc:{rec.id}:c{cid}")
     assert (await db.get(5, rec.id)).category == "Питомцы"
+
+
+async def test_bills_in_chat(h):
+    bot, db = h
+    reply = await bot.say("оплатить интернет 50 15 числа каждый месяц")
+    assert "список оплат" in reply and "50" in reply
+    assert await db.last(5, 1) == []                    # nothing is spent yet
+    assert "интернет" in await bot.say("/bills")
+    b = (await db.list_bills(5))[0]
+    await bot.press(f"bpay:{b['id']}:{b['due_date']}")
+    assert (await db.last(5, 1))[0].amount == 50
+    assert (await db.list_bills(5))[0]["due_date"] > b["due_date"]
+    await bot.press(f"bdel:{b['id']}")
+    assert await db.list_bills(5) == []
+    assert "когда" in await bot.say("оплатить свет 80")   # no date -> a hint, not an expense

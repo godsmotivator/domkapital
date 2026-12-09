@@ -7,6 +7,7 @@ import logging
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from .bills import due_reminders
 from .config import Settings
 from .db import Database
 from .digest import due_digests
@@ -27,6 +28,19 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
                 f"{settings.currency}\nСледующий раз {item['next']:%d.%m}. Список: /repeat", reply_markup=kb)
         except Exception as e:  # the record is saved anyway
             log.warning("Could not notify about a recurring payment: %s", e)
+    for user_id, day, b in await due_reminders(db, rates, settings.timezone, now):
+        if settings.allowed_users and user_id not in settings.allowed_users:
+            continue
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Оплатил", callback_data=f"bpay:{b['id']}:{b['due_date']}")]])
+        total = f"{b['base_amount']:g} {settings.currency}" if b["base_amount"] is not None else f"{b['amount']:g} {b['currency']}"
+        try:
+            await bot.send_message(user_id, f"⏰ Пора оплатить: {b['name']} — {total} ({b['when']}, "
+                                            f"{b['due_date'][8:10]}.{b['due_date'][5:7]})", reply_markup=kb)
+        except Exception as e:
+            log.warning("Could not send a bill reminder: %s", e)
+            continue
+        await db.mark_reminded(b["id"], day)
     for user_id, week, text in await due_digests(db, settings, now):
         try:
             await bot.send_message(user_id, text)

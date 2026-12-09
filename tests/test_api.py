@@ -306,3 +306,21 @@ async def test_own_categories_through_api(client):
     assert (await db.last(5, 1))[0].category == "Кот"
     assert (await c.delete(f"/api/categories/{cid}", headers=H())).status == 200
     assert (await db.last(5, 1))[0].category == "Прочее"
+
+
+async def test_bills_through_api(client):
+    c, db = client
+    today = (await (await c.get("/api/summary?period=day", headers=H())).json())["today"]
+    r = await c.post("/api/bills", headers=H(), json={"name": "Интернет", "amount": 50, "due_date": today, "period": "month"})
+    assert r.status == 200
+    bid = (await r.json())["id"]
+    assert (await c.post("/api/bills", headers=H(), json={"name": "", "amount": 5, "due_date": today})).status == 400
+    j = await (await c.get("/api/bills", headers=H())).json()
+    assert j["bills"][0]["when"] == "сегодня" and j["month_total"] == 50
+    s = await (await c.get("/api/summary?period=day", headers=H())).json()
+    assert s["bills_due"][0]["name"] == "интернет"
+    assert (await c.patch(f"/api/bills/{bid}", headers=H(), json={"name": "интернет", "amount": 60, "due_date": today, "period": "month"})).status == 200
+    r = await c.post(f"/api/bills/{bid}/pay", headers=H(), json={"due": today})
+    assert r.status == 200 and (await db.last(5, 1))[0].amount == 60
+    assert (await c.post(f"/api/bills/{bid}/pay", headers=H(), json={"due": today})).status == 409
+    assert (await c.delete(f"/api/bills/{bid}", headers=H())).status == 200

@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
+from . import bills
+from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
 from .currencies import SYMBOLS
 from .config import Settings
@@ -215,6 +217,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "currency": settings.currency, "period": period, "back": -offset, "label": label,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
+            "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
             "saved": saved, "savings_total": await db.savings_total(uid),
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
@@ -483,6 +486,75 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         cid = request.match_info["cid"]
         ok = cid.isdigit() and await db.delete_category(request["uid"], int(cid))
         return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    async def bill_fields(request: web.Request):
+        """Validated bill from the body, or an error response."""
+        try:
+            body = await request.json()
+            name = " ".join(str(body["name"]).split())[:60].lower()
+            amount = round(float(body["amount"]), 8)
+            due = date_cls.fromisoformat(str(body["due_date"])).isoformat()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        period = body.get("period") or ""
+        if not name or not (0 < amount < 1e12) or period not in bills.PERIODS:
+            return web.json_response({"error": "bad_request"}, status=400)
+        category = body.get("category")
+        own = await db.categories(request["uid"])
+        if category not in ALL_CATEGORIES + [c["name"] for c in own]:
+            category = match_custom(name, own) or categorize(name)
+        code = str(body.get("currency") or "").upper()
+        code = code if code in SYMBOLS and code != "GEL" else None
+        return dict(name=name, amount=amount, category=category or OTHER, due_date=due, period=period,
+                    currency=code, rate=None)
+
+    @routes.get("/api/bills")
+    async def bill_list(request: web.Request):
+        rows = await bills.view(db, rates, settings.timezone, request["uid"])
+        for b in rows:
+            b["symbol"] = SYMBOLS.get(b["currency"], b["currency"]) if b["currency"] else None
+        known = [b["base_amount"] for b in rows if b["base_amount"] is not None and b["days_left"] <= 30]
+        return web.json_response({"bills": rows, "month_total": round(sum(known), 2),
+                                  "currency": settings.currency})
+
+    @routes.post("/api/bills")
+    async def bill_add(request: web.Request):
+        fields = await bill_fields(request)
+        if isinstance(fields, web.Response):
+            return fields
+        return web.json_response({"id": await db.add_bill(request["uid"], **fields)})
+
+    @routes.patch("/api/bills/{bid}")
+    async def bill_edit(request: web.Request):
+        bid = request.match_info["bid"]
+        fields = await bill_fields(request)
+        if isinstance(fields, web.Response):
+            return fields
+        ok = bid.isdigit() and await db.update_bill(request["uid"], int(bid), **fields)
+        return web.json_response({"ok": bool(ok)}, status=200 if ok else 404)
+
+    @routes.delete("/api/bills/{bid}")
+    async def bill_delete(request: web.Request):
+        bid = request.match_info["bid"]
+        ok = bid.isdigit() and await db.delete_bill(request["uid"], int(bid))
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    @routes.post("/api/bills/{bid}/pay")
+    async def bill_pay(request: web.Request):
+        bid = request.match_info["bid"]
+        try:
+            body = await request.json()
+            due = str(body["due"])
+            amount = round(float(body["amount"]), 8) if body.get("amount") else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not bid.isdigit() or (amount is not None and not (0 < amount < 1e12)):
+            return web.json_response({"error": "bad_request"}, status=400)
+        status, info = await bills.pay(db, rates, settings.timezone, request["uid"], int(bid), due, amount)
+        if status != "ok":
+            return web.json_response({"error": status}, status=422 if status == "no_rate" else 409)
+        return web.json_response({"record_id": info["record_id"], "amount": info["amount"],
+                                  "next": info["next"].isoformat() if info["next"] else None})
 
     @routes.get("/api/recurring")
     async def recurring_list(request: web.Request):

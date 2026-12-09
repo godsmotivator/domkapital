@@ -63,6 +63,19 @@ CREATE TABLE IF NOT EXISTS categories (
     icon TEXT NOT NULL,
     keywords TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS bills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    category TEXT NOT NULL,
+    currency TEXT,
+    rate REAL,
+    due_date TEXT NOT NULL,
+    period TEXT NOT NULL DEFAULT '',
+    day INTEGER NOT NULL,
+    last_reminded TEXT
+);
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY,
     tz TEXT
@@ -281,6 +294,56 @@ class Database:
             "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
         await self.conn.commit()
 
+    # --- bills to pay ----------------------------------------------------------
+    _BILL = ("id", "user_id", "name", "amount", "category", "currency", "rate", "due_date", "period", "day",
+             "last_reminded")
+
+    async def add_bill(self, user_id: int, name: str, amount: float, category: str, due_date: str,
+                       period: str = "", currency: str | None = None, rate: float | None = None) -> int:
+        cur = await self.conn.execute(
+            "INSERT INTO bills(user_id, name, amount, category, currency, rate, due_date, period, day) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (user_id, name, amount, category, currency, rate, due_date, period, int(due_date[8:10])))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def list_bills(self, user_id: int) -> list[dict]:
+        cur = await self.conn.execute(
+            f"SELECT {', '.join(self._BILL)} FROM bills WHERE user_id=? ORDER BY due_date, id", (user_id,))
+        return [dict(zip(self._BILL, r)) for r in await cur.fetchall()]
+
+    async def get_bill(self, user_id: int, bill_id: int) -> dict | None:
+        return next((b for b in await self.list_bills(user_id) if b["id"] == bill_id), None)
+
+    async def update_bill(self, user_id: int, bill_id: int, name: str, amount: float, category: str,
+                          due_date: str, period: str, currency: str | None, rate: float | None) -> bool:
+        cur = await self.conn.execute(
+            "UPDATE bills SET name=?, amount=?, category=?, currency=?, rate=?, due_date=?, period=?, day=?, "
+            "last_reminded=NULL WHERE id=? AND user_id=?",
+            (name, amount, category, currency, rate, due_date, period, int(due_date[8:10]), bill_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def move_bill(self, user_id: int, bill_id: int, from_date: str, to_date: str) -> bool:
+        cur = await self.conn.execute(
+            "UPDATE bills SET due_date=?, last_reminded=NULL WHERE id=? AND user_id=? AND due_date=?",
+            (to_date, bill_id, user_id, from_date))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def delete_bill(self, user_id: int, bill_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM bills WHERE id=? AND user_id=?", (bill_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def mark_reminded(self, bill_id: int, day: str) -> None:
+        await self.conn.execute("UPDATE bills SET last_reminded=? WHERE id=?", (day, bill_id))
+        await self.conn.commit()
+
+    async def bill_users(self) -> list[int]:
+        cur = await self.conn.execute("SELECT DISTINCT user_id FROM bills")
+        return [r[0] for r in await cur.fetchall()]
+
     # --- own categories --------------------------------------------------------
     async def categories(self, user_id: int) -> list[dict]:
         cur = await self.conn.execute(
@@ -302,7 +365,7 @@ class Database:
         await self.conn.execute("UPDATE categories SET name=?, icon=?, keywords=? WHERE id=?",
                                 (name, icon, keywords, cat_id))
         if row[0] != name:
-            for table in ("expenses", "trash", "recurring", "budgets"):
+            for table in ("expenses", "trash", "recurring", "budgets", "bills"):
                 await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
                                         (name, user_id, row[0]))
         await self.conn.commit()
@@ -314,7 +377,7 @@ class Database:
         row = await cur.fetchone()
         if not row:
             return False
-        for table in ("expenses", "trash", "recurring"):
+        for table in ("expenses", "trash", "recurring", "bills"):
             await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
                                     (OTHER, user_id, row[0]))
         await self.conn.execute("DELETE FROM budgets WHERE user_id=? AND category=?", (user_id, row[0]))

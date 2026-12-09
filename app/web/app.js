@@ -456,6 +456,11 @@ function renderOverview(s, recent) {
   if (chips.children.length) hero.append(chips);
   root.append(hero);
 
+  if (s.bills_due && s.bills_due.length) {
+    root.append(el("div", "label", "Пора оплатить"));
+    const card = el("div", "card flush");
+    s.bills_due.slice(0, 4).forEach(b => card.append(billRow({...b, symbol: b.symbol || b.currency}))); root.append(card);
+  }
   if (recent && recent.length) {
     root.append(el("div", "label", "Последние записи"));
     const rc = el("div", "card flush"); recent.forEach(r => rc.append(recRow(r, true))); root.append(rc);
@@ -634,6 +639,87 @@ function openViewPicker() {
     }
     sh.append(box);
   });
+}
+
+/* ---------- bills to pay ---------- */
+function billRow(b, after) {
+  const wrap = el("div", "bill"), row = el("button", "rec");
+  const ico = el("div", "ico", ICONS[b.category] || "📅"); ico.style.background = color(b.category) + "26";
+  const main = el("div", "main");
+  const when = niceDate(b.due_date) + " · " + b.when + (b.repeat && b.period ? " · " + b.repeat : "");
+  main.append(el("div", "d", b.name), el("div", "m" + (b.days_left < 0 ? " late" : b.days_left <= 3 ? " soon" : ""), when));
+  const sum = b.currency ? fmt(b.amount) + " " + (b.symbol || b.currency) : money(b.amount);
+  row.append(ico, main, el("div", "a", sum)); row.onclick = () => openBill(b, after);
+  const pay = el("button", "paybtn", "✓ Оплатил"); pay.onclick = () => payBill(b, null, after);
+  wrap.append(row, pay); return wrap;
+}
+async function payBill(b, amount, after) {
+  try {
+    const r = await send("POST", "/api/bills/" + b.id + "/pay", {due: b.due_date, amount});
+    haptic("success"); closeSheet();
+    toast("Записано в расходы" + (r.next ? ". Следующий срок " + niceDate(r.next) : ""));
+  } catch (e) { toast(e.status === 409 ? "Уже отмечено" : e.message === "no_rate" ? "Не узнал курс валюты" : "Не получилось"); }
+  (after || (() => refresh(true)))();
+}
+function openBill(b, after) {
+  const done = after || (() => refresh(true));
+  openSheet(sh => {
+    sh.append(el("h3", "", b ? "Оплата" : "Новая оплата"));
+    const name = input("text", b ? b.name : "", {maxLength: 60, placeholder: "Например: интернет"});
+    const amount = input("text", b ? b.amount : "", {inputMode: "decimal", placeholder: "0"});
+    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
+    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(c.symbol + " " + c.code, c.code))); cur.value = b && b.currency || ""; });
+    const date = input("date", b ? b.due_date : (S.today || new Date().toISOString().slice(0, 10)));
+    const rep = el("select");
+    for (const [v, t] of [["", "Разово"], ["month", "Каждый месяц"], ["week", "Каждую неделю"], ["year", "Каждый год"]]) rep.append(new Option(t, v));
+    rep.value = b ? b.period : "month";
+    let cat = b ? b.category : "Прочее";
+    const row = el("div", "rate-row"); row.append(field("Сумма", amount), field("Валюта", cur));
+    sh.append(field("Что оплатить", name), row);
+    const row2 = el("div", "rate-row"); row2.append(field("Когда", date), field("Повторять", rep)); sh.append(row2);
+    sh.append(el("div", "hint", "Категория расхода"), catChips(cat, c => cat = c));
+    const save = el("button", "btn", b ? "Сохранить" : "Добавить в список");
+    save.onclick = async () => {
+      if (!name.value.trim()) return toast("Напишите, что оплатить");
+      if (!(num(amount.value) > 0)) return toast("Введите сумму больше нуля");
+      if (!date.value) return toast("Выберите дату");
+      const body = {name: name.value, amount: num(amount.value), currency: cur.value, due_date: date.value, period: rep.value, category: cat};
+      try { await send(b ? "PATCH" : "POST", b ? "/api/bills/" + b.id : "/api/bills", body); haptic("success"); closeSheet(); toast("Сохранено"); done(); }
+      catch (e) { toast("Не получилось сохранить"); }
+    };
+    if (b) {
+      const pay = el("button", "btn", "✓ Оплатил эту сумму");
+      pay.onclick = () => num(amount.value) > 0 ? payBill(b, num(amount.value), done) : toast("Введите сумму");
+      const del = el("button", "btn danger", "Убрать из списка");
+      del.onclick = async () => { try { await send("DELETE", "/api/bills/" + b.id); closeSheet(); toast("Убрано"); done(); } catch (e) { toast("Не получилось"); } };
+      save.className = "btn ghost"; sh.append(pay, save, del);
+    } else sh.append(save);
+  });
+}
+async function loadBills(quiet) {
+  try {
+    await ensureCategories();
+    const r = await api("/api/bills");
+    S.cur = r.currency;
+    const key = "bills|" + JSON.stringify(r);
+    if (quiet && key === S.lastKey) return;
+    S.lastKey = key;
+    const root = $("page-bills"); root.replaceChildren();
+    const add = el("button", "btn", "＋ Добавить оплату"); add.onclick = () => openBill(null); add.style.marginTop = "12px";
+    root.append(add);
+    if (r.month_total) root.append(el("div", "hint", "В ближайшие 30 дней: " + money(r.month_total)));
+    const groups = [["Просрочено", b => b.days_left < 0], ["Ближайшие 7 дней", b => b.days_left >= 0 && b.days_left <= 7], ["Позже", b => b.days_left > 7]];
+    for (const [title, test] of groups) {
+      const items = r.bills.filter(test); if (!items.length) continue;
+      root.append(el("div", "label", title));
+      const card = el("div", "card flush"); items.forEach(b => card.append(billRow(b))); root.append(card);
+    }
+    if (!r.bills.length) root.append(el("div", "empty", "Список пуст. Добавьте аренду, интернет, коммуналку, кредит — бот напомнит о сроке."));
+    root.append(el("div", "hint", "Бот напомнит в чате за день и в день оплаты. «✓ Оплатил» записывает расход и переносит срок на следующий раз."));
+  } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
+async function ensureCategories() {
+  if (!S.cats.length) { const r = await api("/api/summary?period=day"); S.cats = r.all_categories; S.today = r.today; applyCustom(r.custom_categories); }
 }
 
 /* ---------- piggy bank ---------- */
@@ -817,7 +903,7 @@ function setPage(p, target) {
   if (S.saved[S.page]) S.saved[S.page] = {period: S.period, back: S.back};
   if (S.saved[p]) { const t = target || S.saved[p]; S.period = t.period; S.back = t.back; S.sum = null; }
   S.page = p;
-  for (const id of ["overview", "history", "piggy", "limits", "more"]) $("page-" + id).hidden = id !== p;
+  for (const id of ["overview", "history", "bills", "piggy", "limits", "more"]) $("page-" + id).hidden = id !== p;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.page === p));
   $("top").hidden = !(p === "overview" || p === "history");
   window.scrollTo(0, 0); refresh();
@@ -847,6 +933,7 @@ function refresh(quiet) {
   renderHeader();
   if (S.page === "more") return quiet === true ? Promise.resolve() : renderMore();
   if (S.page === "piggy") return loadPiggy(quiet === true);
+  if (S.page === "bills") return loadBills(quiet === true);
   const jobs = [loadSummary(quiet === true)];
   if (S.page === "history") { if (quiet !== true) renderFilters(); jobs.push(loadHistory(true, quiet === true)); }
   return Promise.all(jobs);
