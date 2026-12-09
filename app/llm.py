@@ -5,7 +5,8 @@ import logging
 
 import httpx
 
-from .categories import ALL_CATEGORIES, INCOME, OTHER
+from .categories import ALL_CATEGORIES, INCOME, OTHER, SAVINGS, UNSAVINGS
+from .currencies import SYMBOLS
 from .parser import Expense
 
 log = logging.getLogger(__name__)
@@ -24,12 +25,17 @@ SYSTEM_PROMPT = (
     "5) Числа переводи в цифры: «50 тысяч» = 50000, «полторы тысячи» = 1500, «5к» = 5000, «пятьсот» = 500. "
     "6) Сумма положительное число, description короткое и без глаголов. "
     "7) Слова сразу после суммы («лари», «лар», «лап», «руб») это валюта или шум распознавания, не часть описания. "
+    "8) Копилка: «отложил 100», «в копилку 50» -> kind=saving, category=\"Копилка\"; «снял из копилки 30» -> kind=unsave, category=\"Из копилки\". "
+    "9) Если сумма названа не в лари (доллары, евро, рубли и т.д.), добавь поле currency с кодом ISO (USD, EUR, RUB, ...), amount оставь в этой валюте. "
+    "Если назван курс («по курсу 2.7»), добавь поле rate числом (лари за 1 единицу валюты), иначе rate не пиши. "
     "Примеры. "
     "«Заплата 50 тысяч» -> "
     '{"expenses":[{"amount":50000,"description":"зарплата","category":"' + INCOME + '","kind":"income","days_ago":0}]}. '
     "«вчера потратил две тысячи на продукты и 300 на такси» -> "
     '{"expenses":[{"amount":2000,"description":"продукты","category":"Продукты","kind":"expense","days_ago":1},'
     '{"amount":300,"description":"такси","category":"Транспорт","kind":"expense","days_ago":1}]}. '
+    "«купил за 100 долларов куртку по курсу 2.7» -> "
+    '{"expenses":[{"amount":100,"description":"куртка","category":"Одежда","kind":"expense","days_ago":0,"currency":"USD","rate":2.7}]}. '
     "«привет, как дела» -> "
     '{"expenses":[]}.'
 )
@@ -94,9 +100,24 @@ def parse_llm_json(content: str) -> list[Expense]:
             days_ago = max(0, min(365, int(item.get("days_ago", 0) or 0)))
         except (TypeError, ValueError):
             days_ago = 0
-        if item.get("kind") == "income":
-            out.append(Expense(amount, desc, INCOME, "income", days_ago))
+        code = str(item.get("currency") or "").upper() or None
+        if code in ("GEL", "₾") or code not in SYMBOLS:
+            code = None
+        try:
+            rate = float(item["rate"]) if code and item.get("rate") else None
+        except (TypeError, ValueError):
+            rate = None
+        if rate is not None and rate <= 0:
+            rate = None
+        extra = dict(currency=code, rate=rate)
+        kind = item.get("kind")
+        if kind == "income":
+            out.append(Expense(amount, desc, INCOME, "income", days_ago, **extra))
+        elif kind == "saving":
+            out.append(Expense(amount, desc, SAVINGS, "saving", days_ago, **extra))
+        elif kind == "unsave":
+            out.append(Expense(amount, desc, UNSAVINGS, "unsave", days_ago, **extra))
         else:
             cat = item.get("category")
-            out.append(Expense(amount, desc, cat if cat in ALL_CATEGORIES else OTHER, "expense", days_ago))
+            out.append(Expense(amount, desc, cat if cat in ALL_CATEGORIES else OTHER, "expense", days_ago, **extra))
     return out

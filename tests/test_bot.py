@@ -11,6 +11,12 @@ from app.bot import build_router
 from app.config import Settings
 from app.db import Database
 
+
+class FakeRates:
+    """Pretends the market rate is 2.5 lari per unit, except for a missing currency."""
+    async def get(self, code):
+        return None if code == "KZT" else (2.5, "курс НБГ")
+
 USER = User(id=5, is_bot=False, first_name="T")
 CHAT = Chat(id=5, type="private")
 
@@ -41,7 +47,7 @@ class Harness:
         self.session = FakeSession()
         self.bot = Bot("123456:TEST", session=self.session)
         self.dp = Dispatcher()
-        self.dp.include_router(build_router(settings, db, None))
+        self.dp.include_router(build_router(settings, db, None, FakeRates()))
         self.n = 0
 
     def msg(self, text, user=USER):
@@ -139,3 +145,51 @@ async def test_bonus_is_income_and_category_button_can_flip_kind(h):
     assert (flipped.kind, flipped.category) == ("income", "Доход")
     await bot.press(f"setc:{rec.id}:0")   # back to Продукты
     assert (await db.get(5, rec.id)).kind == "expense"
+
+
+async def test_foreign_currency_with_given_rate(h):
+    bot, db = h
+    reply = await bot.say("куртка 50 usd по курсу 2.7")
+    assert "135" in reply and "2.7" in reply and "ваш курс" in reply
+    r = (await db.last(5, 1))[0]
+    assert (r.amount, r.currency, r.orig_amount, r.rate) == (135.0, "USD", 50.0, 2.7)
+
+
+async def test_foreign_currency_uses_market_rate_when_none_given(h):
+    bot, db = h
+    reply = await bot.say("кофе $4")
+    assert "10" in reply and "курс НБГ" in reply
+    r = (await db.last(5, 1))[0]
+    assert (r.amount, r.currency, r.rate) == (10.0, "USD", 2.5)
+    assert r.category == "Кафе и рестораны"
+
+
+async def test_unknown_rate_saves_nothing(h):
+    bot, db = h
+    reply = await bot.say("такси 1000 тенге")
+    assert "курс" in reply and "Ничего не записал" in reply
+    assert await db.last(5, 1) == []
+
+
+async def test_piggy_bank_flow(h):
+    bot, db = h
+    await bot.say("в копилку 100")
+    reply = await bot.say("копилка 50 usd по курсу 2")
+    assert "В копилке теперь: 200" in reply
+    reply = await bot.say("из копилки 30")
+    assert "В копилке теперь: 170" in reply
+    assert await db.savings_total(5) == 170.0
+    # piggy money is neither an expense nor income
+    totals = await db.totals(5, "0001-01-01")
+    assert "expense" not in totals and "income" not in totals
+    assert "170" in await bot.say("/piggy")
+    stats = await bot.say("/stats")
+    assert "🐷" in stats
+
+
+async def test_piggy_category_button_flips_record(h):
+    bot, db = h
+    await bot.say("штука 5")
+    rec = (await db.last(5, 1))[0]
+    await bot.press(f"setc:{rec.id}:12")   # ALL_CATEGORIES has 11 entries; then Доход, Копилка, Из копилки
+    assert (await db.get(5, rec.id)).kind == "saving"

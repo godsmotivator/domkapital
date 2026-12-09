@@ -2,6 +2,8 @@ from __future__ import annotations
 
 OTHER = "Прочее"
 INCOME = "Доход"
+SAVINGS = "Копилка"            # money put aside (kind "saving")
+UNSAVINGS = "Из копилки"       # money taken back out (kind "unsave")
 
 # category -> keyword stems (lowercase, matched as prefix of a word)
 CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -40,3 +42,11 @@ def find_category(name: str) -> str | None:
         if c.lower().replace("ё", "е").startswith(n):
             return c
     return None
+
+
+# extra choices in the category picker, after ALL_CATEGORIES (the order is part of the bot's callback data)
+EXTRA_CATEGORIES = [INCOME, SAVINGS, UNSAVINGS]
+
+
+def kind_for_category(category: str) -> str:
+    return {INCOME: "income", SAVINGS: "saving", UNSAVINGS: "unsave"}.get(category, "expense")

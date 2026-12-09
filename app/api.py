@@ -20,17 +20,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from .categories import ALL_CATEGORIES, INCOME
+from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, kind_for_category
+from .currencies import SYMBOLS
 from .config import Settings
 from .db import Database, Row
 from .llm import LLMClient
 from .parser import parse_simple
+from .rates import RateService, convert
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
-VALID_CATEGORIES = {*ALL_CATEGORIES, INCOME}
+VALID_CATEGORIES = {*ALL_CATEGORIES, *EXTRA_CATEGORIES}
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 COMMON_TZ = ["Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Omsk",
              "Asia/Novosibirsk", "Asia/Krasnoyarsk", "Asia/Irkutsk", "Asia/Yakutsk", "Asia/Vladivostok",
@@ -90,7 +92,8 @@ def build_series(period: str, rows: list[tuple[str, float]], since: str, until: 
     return []
 
 
-def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) -> web.Application:
+def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
+             rates: RateService | None = None) -> web.Application:
     @web.middleware
     async def auth(request: web.Request, handler):
         if request.path.startswith("/api/"):
@@ -116,7 +119,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
     def rec_json(r: Row, tz) -> dict:
         local = datetime.fromisoformat(r.created_at).astimezone(tz)
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
-                "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M")}
+                "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M"),
+                "currency": r.currency, "orig_amount": r.orig_amount, "rate": r.rate,
+                "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
 
     def int_param(request: web.Request, name: str, default: int, lo: int, hi: int) -> int:
         try:
@@ -160,6 +165,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
         rows = await db.stats(uid, since, until, "expense")
         totals = await db.totals(uid, since, until)
         expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
+        saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
 
         prev = None
         if period != "all":
@@ -184,6 +190,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
             "currency": settings.currency, "period": period, "back": -offset, "label": label,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
+            "saved": saved, "savings_total": await db.savings_total(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
@@ -205,7 +212,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
                                            -int_param(request, "back", 0, 0, 1200))
         limit = int_param(request, "limit", 30, 1, 100)
         rows = await db.search(
-            uid, q=request.query.get("q", "").strip()[:100], kind=kind if kind in ("expense", "income") else None,
+            uid, q=request.query.get("q", "").strip()[:100], kind=kind if kind in ("expense", "income", "saving") else None,
             category=category if category in VALID_CATEGORIES else None, since=since, until=until,
             limit=limit + 1, offset=int_param(request, "skip", 0, 0, 100000))
         return web.json_response({"records": [rec_json(r, tz) for r in rows[:limit]], "has_more": len(rows) > limit,
@@ -234,24 +241,41 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
             if not items:
                 return web.json_response({"error": "no_amounts"}, status=422)
             now = datetime.now(timezone.utc)
-            for e in items:
-                await db.add(uid, e.amount, e.description, e.category, now - timedelta(days=e.days_ago), e.kind)
+            converted = [await convert(e, rates) for e in items]
+            if any(c is None for c in converted):
+                return web.json_response({"error": "no_rate"}, status=422)
+            for e, c in zip(items, converted):
+                await db.add(uid, c.amount, e.description, e.category, now - timedelta(days=e.days_ago), e.kind,
+                             c.currency, c.orig_amount, c.rate)
             return web.json_response({"added": len(items)})
         # structured entry from the form
         try:
             amount = round(float(body.get("amount")), 2)
         except (TypeError, ValueError):
             amount = 0
-        kind = "income" if body.get("kind") == "income" else "expense"
+        kind = body.get("kind") if body.get("kind") in ("income", "saving", "unsave") else "expense"
         description = str(body.get("description") or "").strip()[:100].lower()
-        category = INCOME if kind == "income" else body.get("category")
+        category = {"income": INCOME, "saving": SAVINGS, "unsave": UNSAVINGS}.get(kind, body.get("category"))
         if not (0 < amount < 1e12) or category not in VALID_CATEGORIES:
             return web.json_response({"error": "bad_request"}, status=400)
+        code = str(body.get("currency") or "").upper()
+        code = code if code in SYMBOLS and code != "GEL" else None
+        try:
+            rate = round(float(body["rate"]), 6) if code and body.get("rate") else None
+        except (TypeError, ValueError):
+            rate = None
+        if rate is not None and not (0 < rate < 1e9):
+            return web.json_response({"error": "bad_rate"}, status=400)
+        from .parser import Expense
+        conv = await convert(Expense(amount, description, category, kind, 0, code, rate), rates)
+        if conv is None:
+            return web.json_response({"error": "no_rate"}, status=422)
         when = await when_from(uid, body.get("date"), body.get("time"))
         if when is None:
             return web.json_response({"error": "bad_date"}, status=400)
-        await db.add(uid, amount, description or ("доход" if kind == "income" else category.lower()),
-                     category, when, kind)
+        default_desc = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}.get(kind, (category or "").lower())
+        await db.add(uid, conv.amount, description or default_desc, category, when, kind,
+                     conv.currency, conv.orig_amount, conv.rate)
         return web.json_response({"added": 1})
 
     @routes.delete("/api/records/{rid}")
@@ -289,6 +313,14 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
             if not (0 < amount < 1e12):
                 return web.json_response({"error": "bad_amount"}, status=400)
             fields["amount"] = amount
+        if "rate" in body:
+            try:
+                rate = round(float(body["rate"]), 6)
+            except (TypeError, ValueError):
+                rate = 0
+            if not (0 < rate < 1e9) or not row.currency:
+                return web.json_response({"error": "bad_rate"}, status=400)
+            fields["rate"] = rate
         if "description" in body:
             desc = str(body["description"]).strip()[:100].lower()
             if not desc:
@@ -318,11 +350,22 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) 
         await db.set_budget(request["uid"], category, round(limit, 2))
         return web.json_response({"ok": True})
 
+    @routes.get("/api/rate")
+    async def get_rate(request: web.Request):
+        code = request.query.get("code", "").upper()
+        if code not in SYMBOLS or rates is None:
+            return web.json_response({"error": "bad_currency"}, status=400)
+        found = await rates.get(code)
+        if found is None:
+            return web.json_response({"error": "unavailable"}, status=503)
+        return web.json_response({"code": code, "rate": round(found[0], 4), "source": found[1]})
+
     @routes.get("/api/settings")
     async def get_settings(request: web.Request):
         tz = await user_tz(db, settings.timezone, request["uid"])
         zones = COMMON_TZ if tz.key in COMMON_TZ else [tz.key, *COMMON_TZ]
-        return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency})
+        return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency,
+                                  "currencies": [{"code": c, "symbol": s} for c, s in SYMBOLS.items()]})
 
     @routes.post("/api/settings")
     async def post_settings(request: web.Request):

@@ -6,15 +6,17 @@ const initData = tg ? tg.initData : "";
 
 const PERIODS = {day: "День", week: "Неделя", month: "Месяц", year: "Год", all: "Всё"};
 const ICONS = {"Продукты": "🛒", "Кафе и рестораны": "☕", "Транспорт": "🚕", "Жильё": "🏠", "Здоровье": "💊",
-  "Развлечения": "🎬", "Одежда": "👕", "Связь": "📱", "Подарки": "🎁", "Образование": "📚", "Прочее": "🧾", "Доход": "💰"};
+  "Развлечения": "🎬", "Одежда": "👕", "Связь": "📱", "Подарки": "🎁", "Образование": "📚", "Прочее": "🧾", "Доход": "💰", "Копилка": "🐷", "Из копилки": "🐷"};
 const COLORS = {"Продукты": "#34a853", "Кафе и рестораны": "#f59e0b", "Транспорт": "#3b82f6", "Жильё": "#8b5cf6",
   "Здоровье": "#ef4444", "Развлечения": "#ec4899", "Одежда": "#14b8a6", "Связь": "#6366f1", "Подарки": "#f97316",
-  "Образование": "#0ea5e9", "Прочее": "#94a3b8", "Доход": "#2fa35a"};
+  "Образование": "#0ea5e9", "Прочее": "#94a3b8", "Доход": "#2fa35a", "Копилка": "#e879a9", "Из копилки": "#e879a9"};
+const EXTRA = ["Доход", "Копилка", "Из копилки"];
+const KIND_TITLE = {expense: "Расход", income: "Доход", saving: "В копилку", unsave: "Из копилки"};
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 const S = {
   page: "overview", period: "month", back: 0, sum: null, cur: "₾", cats: [], today: null,
-  hist: {q: "", kind: "", category: "", items: [], more: false, loading: false},
+  hist: {q: "", kind: "", category: "", items: [], more: false, loading: false}, currencies: null,
 };
 
 const $ = id => document.getElementById(id);
@@ -104,30 +106,40 @@ function recRow(r, withDate) {
   const b = el("button", "rec");
   const ico = el("div", "ico", ICONS[r.category] || "🧾"); ico.style.background = color(r.category) + "26";
   const main = el("div", "main");
-  main.append(el("div", "d", r.description), el("div", "m", (withDate ? niceDate(r.date) : r.time) + " · " + r.category));
-  const inc = r.kind === "income";
-  b.append(ico, main, el("div", "a" + (inc ? " pos" : ""), (inc ? "+" : "−") + money(r.amount)));
+  const meta = el("div", "m", (withDate ? niceDate(r.date) : r.time) + " · " + r.category);
+  if (r.currency) meta.append(" · ", el("span", "fx", fmt(r.orig_amount) + " " + r.symbol + " × " + fmt(r.rate)));
+  main.append(el("div", "d", r.description), meta);
+  const plus = r.kind === "income" || r.kind === "saving";
+  b.append(ico, main, el("div", "a" + (r.kind === "income" ? " pos" : ""), (plus ? "+" : "−") + money(r.amount)));
   b.onclick = () => openEdit(r);
   return b;
 }
 
 function openEdit(r) {
   openSheet(sh => {
-    sh.append(el("h3", "", r.kind === "income" ? "Доход" : "Расход"));
+    sh.append(el("h3", "", KIND_TITLE[r.kind] || "Запись"));
     const amount = input("text", r.amount, {inputMode: "decimal"});
     const desc = input("text", r.description, {maxLength: 100});
     const date = input("date", r.date);
     let cat = r.category;
     sh.append(field("Сумма, " + S.cur, amount, "big"), field("Описание", desc));
-    sh.append(el("div", "hint", "Категория (выберите «Доход», если это поступление)"));
-    sh.append(catChips(cat, c => cat = c, [...S.cats, "Доход"]));
+    let rate = null;
+    if (r.currency) {
+      rate = input("text", r.rate, {inputMode: "decimal"});
+      sh.append(field("Исходная сумма: " + fmt(r.orig_amount) + " " + r.symbol + ". Курс (" + S.cur + " за 1 " + r.symbol + ")", rate));
+    }
+    sh.append(el("div", "hint", "Категория (можно перевести запись в «Доход» или «Копилку»)"));
+    sh.append(catChips(cat, c => cat = c, [...S.cats, ...EXTRA]));
     sh.append(field("Дата", date));
     const save = el("button", "btn", "Сохранить");
     save.onclick = async () => {
       const a = num(amount.value);
       if (!(a > 0)) return toast("Введите сумму больше нуля");
       const body = {};
-      if (a !== r.amount) body.amount = a;
+      const newRate = rate ? num(rate.value) : null;
+      if (rate && !(newRate > 0)) return toast("Введите курс больше нуля");
+      if (rate && newRate !== r.rate) body.rate = newRate;      // the server re-prices the original sum
+      else if (a !== r.amount) body.amount = a;
       if (desc.value.trim() && desc.value.trim().toLowerCase() !== r.description) body.description = desc.value.trim();
       if (cat !== r.category) body.category = cat;
       if (date.value && date.value !== r.date) body.date = date.value;
@@ -141,8 +153,8 @@ function openEdit(r) {
         await send("DELETE", "/api/records/" + r.id);
         closeSheet(); haptic("success"); refresh(true);
         toast("Удалено", "Отменить", async () => {
-          await send("POST", "/api/records", {amount: r.amount, description: r.description, category: r.category,
-            kind: r.kind, date: r.date, time: r.time}).catch(() => toast("Не удалось вернуть"));
+          await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
+            rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time}).catch(() => toast("Не удалось вернуть"));
           refresh(true);
         });
       } catch (e) { toast("Не получилось удалить"); }
@@ -151,22 +163,22 @@ function openEdit(r) {
   });
 }
 
-function openAdd() {
+function openAdd(presetKind) {
   openSheet(sh => {
     sh.append(el("h3", "", "Новая запись"));
     const mode = el("div", "seg"); mode.style.marginBottom = "12px";
     const body = el("div");
     const tabs = {text: el("button", "on", "Текстом"), form: el("button", "", "Формой")};
     mode.append(tabs.text, tabs.form);
-    const show = m => { Object.entries(tabs).forEach(([k, b]) => b.classList.toggle("on", k === m)); body.replaceChildren(); (m === "text" ? textMode : formMode)(body); };
+    const show = m => { Object.entries(tabs).forEach(([k, b]) => b.classList.toggle("on", k === m)); body.replaceChildren(); m === "text" ? textMode(body) : formMode(body, presetKind); };
     tabs.text.onclick = () => show("text"); tabs.form.onclick = () => show("form");
-    sh.append(mode, body); show("text");
+    sh.append(mode, body); show(presetKind ? "form" : "text");
   });
 }
 function textMode(box) {
   const t = input("text", "", {placeholder: "кофе 8 · такси 12 и продукты 64", autocomplete: "off", enterKeyHint: "send"});
   box.append(field("Напишите как в чате", t));
-  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «купил хлеб за 40 и кино за 500»"));
+  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «в копилку 100», «куртка 50 usd по курсу 2.7»"));
   const go = el("button", "btn", "Добавить");
   const submit = async () => {
     const text = t.value.trim(); if (!text) return;
@@ -175,34 +187,64 @@ function textMode(box) {
       const r = await send("POST", "/api/records", {text});
       haptic("success"); closeSheet(); toast(r.added > 1 ? "Добавлено записей: " + r.added : "Добавлено"); refresh(true);
     } catch (e) {
-      toast(e.message === "no_amounts" ? "Не нашёл сумму. Пример: кофе 8" : "Не получилось добавить");
+      toast(e.message === "no_amounts" ? "Не нашёл сумму. Пример: кофе 8" : e.message === "no_rate" ? "Не нашёл курс валюты. Добавьте: «по курсу 2.7»" : "Не получилось добавить");
     } finally { go.disabled = false; }
   };
   go.onclick = submit; t.onkeydown = e => { if (e.key === "Enter") submit(); };
   box.append(go); setTimeout(() => t.focus(), 50);
 }
-function formMode(box) {
-  let kind = "expense", cat = "Продукты";
-  const seg = el("div", "seg"); seg.style.marginBottom = "12px";
-  const be = el("button", "on", "Расход"), bi = el("button", "", "Доход"); seg.append(be, bi);
+async function ensureCurrencies() {
+  if (!S.currencies) { try { S.currencies = (await api("/api/settings")).currencies; } catch (e) { S.currencies = []; } }
+  return S.currencies;
+}
+function formMode(box, presetKind) {
+  let kind = presetKind || "expense", cat = "Продукты";
+  const seg = el("div", "seg four"); seg.style.marginBottom = "12px";
+  const kinds = [["expense", "Расход"], ["income", "Доход"], ["saving", "В копилку"], ["unsave", "Из копилки"]];
+  const kb = Object.fromEntries(kinds.map(([k, t]) => [k, el("button", k === kind ? "on" : "", t)]));
+  Object.values(kb).forEach(b => seg.append(b));
   const amount = input("text", "", {inputMode: "decimal", placeholder: "0"});
+  const amountField = field("Сумма, " + S.cur, amount, "big");
   const desc = input("text", "", {placeholder: "Например: кофе", maxLength: 100});
   const date = input("date", S.today || new Date().toISOString().slice(0, 10));
   const catBox = el("div"); const drawCats = () => { catBox.replaceChildren(el("div", "hint", "Категория"), catChips(cat, c => cat = c)); };
   drawCats();
-  const setKind = k => { kind = k; be.classList.toggle("on", k === "expense"); bi.classList.toggle("on", k === "income"); catBox.hidden = k === "income"; };
-  be.onclick = () => setKind("expense"); bi.onclick = () => setKind("income");
+  // currency: «₾» is the base; any other asks for a rate (optional, the market rate is filled in otherwise)
+  const curSel = el("select"); curSel.append(new Option(S.cur + " (основная)", "GEL"));
+  const rate = input("text", "", {inputMode: "decimal", placeholder: "авто"});
+  const rateField = field("Курс", rate); rateField.hidden = true;
+  const curField = field("Валюта", curSel);
+  const row = el("div", "rate-row"); row.append(curField, rateField);
+  ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => curSel.append(new Option(c.symbol + " " + c.code, c.code))));
+  const sym = () => { const c = (S.currencies || []).find(x => x.code === curSel.value); return c ? c.symbol : S.cur; };
+  curSel.onchange = async () => {
+    const foreign = curSel.value !== "GEL";
+    rateField.hidden = !foreign; rate.value = "";
+    amountField.firstChild.textContent = "Сумма, " + sym();
+    if (!foreign) return;
+    rateField.firstChild.textContent = "Курс: " + S.cur + " за 1 " + sym() + " (необязательно)";
+    try { const r = await api("/api/rate?code=" + curSel.value); rate.placeholder = fmt(r.rate) + " · " + r.source; }
+    catch (e) { rate.placeholder = "введите курс"; }
+  };
+  const setKind = k => {
+    kind = k; Object.entries(kb).forEach(([x, b]) => b.classList.toggle("on", x === k));
+    catBox.hidden = k !== "expense"; desc.placeholder = k === "expense" ? "Например: кофе" : "Необязательно";
+  };
+  Object.entries(kb).forEach(([k, b]) => b.onclick = () => setKind(k));
   const save = el("button", "btn", "Сохранить");
   save.onclick = async () => {
     const a = num(amount.value);
     if (!(a > 0)) return toast("Введите сумму больше нуля");
+    const body = {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value};
+    if (curSel.value !== "GEL") { body.currency = curSel.value; const rv = num(rate.value); if (rv > 0) body.rate = rv; }
     save.disabled = true;
     try {
-      await send("POST", "/api/records", {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value});
+      await send("POST", "/api/records", body);
       haptic("success"); closeSheet(); toast("Добавлено"); refresh(true);
-    } catch (e) { toast("Не получилось добавить"); } finally { save.disabled = false; }
+    } catch (e) { toast(e.message === "no_rate" ? "Не нашёл курс, введите его вручную" : "Не получилось добавить"); } finally { save.disabled = false; }
   };
-  box.append(seg, field("Сумма, " + S.cur, amount, "big"), field("Описание (необязательно)", desc), catBox, field("Дата", date), save);
+  box.append(seg, amountField, row, field("Описание (необязательно)", desc), catBox, field("Дата", date), save);
+  setKind(kind);
   setTimeout(() => amount.focus(), 50);
 }
 
@@ -246,6 +288,10 @@ function renderOverview(s, recent) {
   const chips = el("div", "chips");
   if (s.avg_per_day) chips.append(el("span", "chip", "≈ " + money(Math.round(s.avg_per_day)) + " в день"));
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
+  if (s.savings_total || s.saved) {
+    const pg = el("button", "chip", "🐷 В копилке: " + money(s.savings_total)); pg.style.border = "0";
+    pg.onclick = () => setPage("piggy"); chips.append(pg);
+  }
   if (chips.children.length) hero.append(chips);
   root.append(hero);
 
@@ -298,13 +344,13 @@ function renderOverview(s, recent) {
 /* ---------- history ---------- */
 function renderFilters() {
   const f = $("filters"); f.replaceChildren();
-  for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"]]) {
+  for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"], ["saving", "Копилка"]]) {
     const b = el("button", S.hist.kind === k ? "on" : "", v);
-    b.onclick = () => { S.hist.kind = k; if (k === "income") S.hist.category = ""; renderFilters(); loadHistory(true); };
+    b.onclick = () => { S.hist.kind = k; if (k !== "expense" && k !== "") S.hist.category = ""; renderFilters(); loadHistory(true); };
     f.append(b);
   }
   const sel = el("select"); sel.append(new Option("Все категории", ""));
-  for (const c of [...S.cats, "Доход"]) sel.append(new Option(c, c));
+  for (const c of [...S.cats, ...EXTRA]) sel.append(new Option(c, c));
   sel.value = S.hist.category; sel.onchange = () => { S.hist.category = sel.value; loadHistory(true); };
   f.append(sel);
 }
@@ -344,6 +390,30 @@ function renderHistory() {
 
 let qTimer;
 $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
+
+/* ---------- piggy bank ---------- */
+async function loadPiggy(quiet) {
+  try {
+    const [sum, rec] = await Promise.all([api("/api/summary?period=all"), api("/api/records?kind=saving&period=all&limit=100")]);
+    S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today;
+    const key = "piggy|" + JSON.stringify([sum.savings_total, rec]);
+    if (quiet && key === S.lastKey) return;
+    S.lastKey = key;
+    const root = $("page-piggy"); root.replaceChildren();
+    const hero = el("div", "card hero piggy-hero");
+    hero.append(el("div", "pig", "🐷"), el("div", "big", money(sum.savings_total)), el("div", "muted", "сейчас в копилке"));
+    const acts = el("div", "piggy-actions");
+    const put = el("button", "btn", "＋ Пополнить"), take = el("button", "btn ghost", "− Снять");
+    put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");
+    acts.append(put, take); hero.append(acts); root.append(hero);
+    root.append(el("div", "label", "История копилки"));
+    const card = el("div", "card flush");
+    if (!rec.records.length) card.append(el("div", "empty", "Пока пусто. В чате можно написать «в копилку 100» или «копилка 50 usd по курсу 2.7»."));
+    rec.records.forEach(r => card.append(recRow(r, true)));
+    root.append(card);
+    if (rec.has_more) root.append(el("div", "hint", "Показаны последние 100 операций."));
+  } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
 
 /* ---------- limits ---------- */
 function renderLimits(s) {
@@ -400,7 +470,9 @@ async function renderMore() {
   tz.onchange = async () => { try { await send("POST", "/api/settings", {timezone: tz.value}); toast("Часовой пояс сохранён"); refresh(true); } catch (e) { toast("Не получилось сохранить"); } };
   const r1 = el("div", "row"); r1.append(el("span", "", "Часовой пояс"), tz);
   const r2 = el("div", "row"); r2.append(el("span", "", "Валюта"), el("span", "muted", st.currency));
-  card.append(r1, r2); root.append(card);
+  const lim = el("button", "linkrow"); lim.append(el("span", "", "🎯 Лимиты по категориям"), el("span", "muted", "›"));
+  lim.onclick = () => setPage("limits");
+  card.append(r1, r2, lim); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
@@ -426,7 +498,7 @@ $("next").onclick = () => { if (S.back > 0) { S.back -= 1; haptic("tap"); refres
 
 function setPage(p) {
   S.page = p;
-  for (const id of ["overview", "history", "limits", "more"]) $("page-" + id).hidden = id !== p;
+  for (const id of ["overview", "history", "piggy", "limits", "more"]) $("page-" + id).hidden = id !== p;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.page === p));
   $("top").hidden = !(p === "overview" || p === "history");
   window.scrollTo(0, 0); refresh();
@@ -455,6 +527,7 @@ function refresh(quiet) {
   if (quiet !== true) S.lastKey = null;
   renderHeader();
   if (S.page === "more") return quiet === true ? Promise.resolve() : renderMore();
+  if (S.page === "piggy") return loadPiggy(quiet === true);
   const jobs = [loadSummary(quiet === true)];
   if (S.page === "history") { if (quiet !== true) renderFilters(); jobs.push(loadHistory(true, quiet === true)); }
   return Promise.all(jobs);

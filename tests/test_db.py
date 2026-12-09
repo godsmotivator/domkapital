@@ -29,3 +29,22 @@ async def test_stats_and_export():
     assert await db.stats(1, "2999-01-01") == []
     csv_bytes = await db.export_csv(1)
     assert "кофе" in csv_bytes.decode("utf-8-sig") and csv_bytes.startswith(b"\xef\xbb\xbf")
+
+
+async def test_savings_total_and_rate_repricing(tmp_path):
+    from datetime import datetime, timezone
+    db = Database(str(tmp_path / "t.db"))
+    await db.connect()
+    await db.add(1, 100, "в копилку", "Копилка", kind="saving")
+    await db.add(1, 40, "из копилки", "Из копилки", kind="unsave")
+    rid = await db.add(1, 135, "куртка", "Одежда", kind="expense", currency="USD", orig_amount=50, rate=2.7)
+    assert await db.savings_total(1) == 60 and await db.savings_total(2) == 0
+    await db.update_record(1, rid, rate=3.0)
+    r = await db.get(1, rid)
+    assert (r.amount, r.rate, r.orig_amount) == (150.0, 3.0, 50.0)
+    await db.update_record(1, rid, amount=300.0)       # fixing the total keeps the rate, moves the original
+    r = await db.get(1, rid)
+    assert (r.amount, r.rate, r.orig_amount) == (300.0, 3.0, 100.0)
+    csv = (await db.export_csv(1)).decode("utf-8-sig")
+    assert "USD" in csv and "в копилку" in csv
+    await db.close()

@@ -133,3 +133,23 @@ def test_currency_words_in_multi_item_phrase():
     assert [(e.description, e.amount) for e in r] == [("такси", 12.0), ("продукты", 64.0)]
     r = parse_simple("такси 12 лари продукты 64 лари")
     assert [(e.description, e.amount) for e in r] == [("такси", 12.0), ("продукты", 64.0)]
+
+
+@pytest.mark.parametrize("text,amount,desc,kind,cur,rate", [
+    ("кофе 5 usd", 5, "кофе", "expense", "USD", None),
+    ("кофе $5", 5, "кофе", "expense", "USD", None),
+    ("обед 20 евро по курсу 3", 20, "обед", "expense", "EUR", 3.0),
+    ("потратил 100 долларов на обед по курсу 2,7", 100, "обед", "expense", "USD", 2.7),
+    ("+300 usd зарплата", 300, "зарплата", "income", "USD", None),
+    ("в копилку 100", 100, "в копилку", "saving", None, None),
+    ("копилка 50 долларов по курсу 2.65", 50, "в копилку", "saving", "USD", 2.65),
+    ("отложил 200 лари", 200, "в копилку", "saving", None, None),
+    ("из копилки 30", 30, "из копилки", "unsave", None, None),
+])
+def test_currency_rate_and_piggy(text, amount, desc, kind, cur, rate):
+    e = parse_simple(text)[0]
+    assert (e.amount, e.description, e.kind, e.currency, e.rate) == (amount, desc, kind, cur, rate)
+
+
+def test_two_currencies_in_one_item_goes_to_llm():
+    assert parse_simple("кофе 5 usd 3 eur") is None

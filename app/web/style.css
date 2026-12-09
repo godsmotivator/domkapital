@@ -144,3 +144,14 @@ input, select { font: inherit; color: var(--text); }
 
 .skeleton { height: 120px; border-radius: var(--radius); background: var(--card); animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .5; } }
+
+.piggy-hero { text-align: center; padding: 22px 16px; }
+.piggy-hero .pig { font-size: 44px; line-height: 1; }
+.piggy-hero .big { font-size: 38px; font-weight: 700; margin: 6px 0 2px; letter-spacing: -.5px; }
+.piggy-actions { display: flex; gap: 10px; margin-top: 14px; }
+.piggy-actions .btn { margin: 0; flex: 1; }
+.rec .m .fx { color: var(--accent); }
+.seg.four button { font-size: 12.5px; padding: 7px 0; }
+.rate-row { display: flex; gap: 10px; }
+.rate-row .field { flex: 1; }
+a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; color: var(--text); padding: 14px 16px; font-size: 15px; text-align: left; }

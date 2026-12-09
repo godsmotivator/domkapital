@@ -8,6 +8,8 @@ from pathlib import Path
 
 import aiosqlite
 
+from .categories import kind_for_category
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS expenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -16,7 +18,10 @@ CREATE TABLE IF NOT EXISTS expenses (
     description TEXT NOT NULL,
     category TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'expense'
+    kind TEXT NOT NULL DEFAULT 'expense',
+    currency TEXT,
+    orig_amount REAL,
+    rate REAL
 );
 CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses(user_id, created_at);
 CREATE TABLE IF NOT EXISTS user_settings (
@@ -40,9 +45,12 @@ class Row:
     category: str
     created_at: str
     kind: str = "expense"
+    currency: str | None = None      # None = the base currency
+    orig_amount: float | None = None
+    rate: float | None = None        # base currency per 1 unit of `currency`
 
 
-_COLS = "id, amount, description, category, created_at, kind"
+_COLS = "id, amount, description, category, created_at, kind, currency, orig_amount, rate"
 
 
 class Database:
@@ -60,6 +68,9 @@ class Database:
         cols = [r[1] for r in await cur.fetchall()]
         if "kind" not in cols:
             await self._conn.execute("ALTER TABLE expenses ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'")
+        for col, typ in (("currency", "TEXT"), ("orig_amount", "REAL"), ("rate", "REAL")):
+            if col not in cols:
+                await self._conn.execute(f"ALTER TABLE expenses ADD COLUMN {col} {typ}")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -73,11 +84,14 @@ class Database:
 
     # --- records -------------------------------------------------------------
     async def add(self, user_id: int, amount: float, description: str, category: str,
-                  when: datetime | None = None, kind: str = "expense") -> int:
+                  when: datetime | None = None, kind: str = "expense", currency: str | None = None,
+                  orig_amount: float | None = None, rate: float | None = None) -> int:
         when = when or datetime.now(timezone.utc)
         cur = await self.conn.execute(
-            "INSERT INTO expenses(user_id, amount, description, category, created_at, kind) VALUES (?,?,?,?,?,?)",
-            (user_id, amount, description, category, when.astimezone(timezone.utc).isoformat(timespec="seconds"), kind),
+            "INSERT INTO expenses(user_id, amount, description, category, created_at, kind, currency, orig_amount, rate) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (user_id, amount, description, category, when.astimezone(timezone.utc).isoformat(timespec="seconds"), kind,
+             currency, orig_amount, rate),
         )
         await self.conn.commit()
         return cur.lastrowid
@@ -106,7 +120,7 @@ class Database:
 
     async def set_category(self, user_id: int, rec_id: int, category: str) -> bool:
         """Change the category; picking «Доход» turns the record into income, any other into an expense."""
-        kind = "income" if category == "Доход" else "expense"
+        kind = kind_for_category(category)
         cur = await self.conn.execute(
             "UPDATE expenses SET category=?, kind=? WHERE id=? AND user_id=?", (category, kind, rec_id, user_id))
         await self.conn.commit()
@@ -131,6 +145,13 @@ class Database:
         cur = await self.conn.execute(
             "SELECT COALESCE(SUM(amount),0) FROM expenses WHERE user_id=? AND kind='expense' "
             "AND category=? AND created_at>=?", (user_id, category, since_iso))
+        return float((await cur.fetchone())[0])
+
+    async def savings_total(self, user_id: int, until_iso: str = "9999-12-31") -> float:
+        """Money currently in the piggy bank: everything put aside minus everything taken back."""
+        cur = await self.conn.execute(
+            "SELECT COALESCE(SUM(CASE kind WHEN 'saving' THEN amount WHEN 'unsave' THEN -amount ELSE 0 END),0) "
+            "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         return float((await cur.fetchone())[0])
 
     # --- settings & budgets --------------------------------------------------
@@ -166,7 +187,9 @@ class Database:
                      offset: int = 0) -> list[Row]:
         sql = [f"SELECT {_COLS} FROM expenses WHERE user_id=? AND created_at>=? AND created_at<?"]
         args: list = [user_id, since, until]
-        if kind:
+        if kind == "saving":  # the piggy bank view: deposits and withdrawals
+            sql.append("AND kind IN ('saving','unsave')")
+        elif kind:
             sql.append("AND kind=?"); args.append(kind)
         if category:
             sql.append("AND category=?"); args.append(category)
@@ -193,10 +216,17 @@ class Database:
 
     async def update_record(self, user_id: int, rec_id: int, *, amount: float | None = None,
                             description: str | None = None, category: str | None = None,
-                            created_at: str | None = None) -> bool:
-        kind = None if category is None else ("income" if category == "Доход" else "expense")
+                            created_at: str | None = None, rate: float | None = None) -> bool:
+        kind = None if category is None else kind_for_category(category)
         fields = {"amount": amount, "description": description, "category": category, "kind": kind,
                   "created_at": created_at}
+        row = await self.get(user_id, rec_id) if (amount is not None or rate is not None) else None
+        if row and row.currency and row.orig_amount:
+            if rate is not None:  # a corrected rate re-prices the original sum
+                fields["rate"] = rate
+                fields["amount"] = round(row.orig_amount * rate, 2)
+            elif amount is not None and row.rate:  # a corrected total keeps the rate, adjusts the original sum
+                fields["orig_amount"] = round(amount / row.rate, 4)
         sets = [f"{k}=?" for k, v in fields.items() if v is not None]
         if not sets:
             return False
@@ -208,12 +238,13 @@ class Database:
     # --- export --------------------------------------------------------------
     async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc) -> bytes:
         cur = await self.conn.execute(
-            "SELECT created_at, kind, amount, category, description FROM expenses "
+            "SELECT created_at, kind, amount, category, description, currency, orig_amount, rate FROM expenses "
             "WHERE user_id=? ORDER BY created_at, id", (user_id,))
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
-        w.writerow(["date", "type", "amount", "category", "description"])
-        for created, kind, amount, category, desc in await cur.fetchall():
+        w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate"])
+        names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}
+        for created, kind, amount, category, desc, currency, orig, rate in await cur.fetchall():
             local = datetime.fromisoformat(created).astimezone(tz).strftime("%Y-%m-%d %H:%M")
-            w.writerow([local, "доход" if kind == "income" else "расход", amount, category, desc])
+            w.writerow([local, names.get(kind, "расход"), amount, category, desc, currency or "", orig or "", rate or ""])
         return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM so Excel reads UTF-8

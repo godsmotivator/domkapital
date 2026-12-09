@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .categories import INCOME, categorize
+from .categories import INCOME, SAVINGS, UNSAVINGS, categorize
+from .currencies import extract_currency
 
 _SPLIT = re.compile(r"\s*(?:(?<!\d),|,(?!\d)|;|\n|\s+и\s+|\s+\+\s+)\s*", re.IGNORECASE)
 _NUM = r"\d+(?:[.,]\d{1,2})?"
@@ -124,8 +125,10 @@ class Expense:
     amount: float
     description: str
     category: str
-    kind: str = "expense"  # "expense" | "income"
+    kind: str = "expense"  # "expense" | "income" | "saving" | "unsave"
     days_ago: int = 0
+    currency: str | None = None  # ISO code when not the base currency; `amount` is then in that currency
+    rate: float | None = None    # base currency per 1 unit of `currency`, if the user named it
 
 
 def _to_amount(raw: str) -> float:
@@ -136,14 +139,25 @@ def _is_income_text(desc: str) -> bool:
     return any(w.startswith(_INCOME_STEMS) or w in _INCOME_EXACT for w in desc.lower().split())
 
 
-def _make(desc: str, raw_amount: str, plus: bool, days_ago: int) -> Expense | None:
+_UNSAVE = re.compile(r"(?:^|\s)(?:(?:из|с|со)\s+копил|снял\w*\s+(?:с\s+|из\s+)?копил|достал\w*\s+(?:с\s+|из\s+)?копил)", re.IGNORECASE)
+_SAVE_STEMS = ("копилк", "отложил", "накопил", "накопление", "сбережен")
+
+
+def _make(desc: str, raw_amount: str, plus: bool, days_ago: int, currency: str | None = None,
+          rate: float | None = None) -> Expense | None:
+    raw_desc = desc.lower()
     desc = _clean_desc(desc)
     amount = _to_amount(raw_amount)
     if not desc or amount <= 0:
         return None
+    extra = dict(currency=currency, rate=rate)
+    if _UNSAVE.search(raw_desc):
+        return Expense(amount, "из копилки", UNSAVINGS, "unsave", days_ago, **extra)
+    if any(w.startswith(_SAVE_STEMS) for w in desc.split()):
+        return Expense(amount, "в копилку", SAVINGS, "saving", days_ago, **extra)
     if plus or _is_income_text(desc):
-        return Expense(amount, desc, INCOME, "income", days_ago)
-    return Expense(amount, desc, categorize(desc), "expense", days_ago)
+        return Expense(amount, desc, INCOME, "income", days_ago, **extra)
+    return Expense(amount, desc, categorize(desc), "expense", days_ago, **extra)
 
 
 def parse_simple(text: str) -> list[Expense] | None:
@@ -166,9 +180,14 @@ def parse_simple(text: str) -> list[Expense] | None:
         if dm:
             days_ago = _DAYS[dm.group(1).lower()]
             part = part[dm.end():]
+        part, cur_code, cur_rate, ok = extract_currency(part)
+        if not ok:
+            return None  # several currencies in one item: leave it to the LLM
+        if cur_code == "GEL":
+            cur_code = None  # the base currency is stored the usual way
         bp = _BARE_PLUS.match(part)
         if bp:
-            result.append(Expense(_to_amount(bp.group("a")), "доход", INCOME, "income", days_ago))
+            result.append(Expense(_to_amount(bp.group("a")), "доход", INCOME, "income", days_ago, cur_code, cur_rate))
             continue
         plus = part.startswith("+")
         if plus:
@@ -178,7 +197,7 @@ def parse_simple(text: str) -> list[Expense] | None:
             mid = _MIDDLE.match(part)
             if mid and mid.group("pre").strip() and mid.group("post").lower().startswith(_CONNECTORS):
                 desc = _clean_desc(mid.group("post")) or _clean_desc(mid.group("pre"))
-                e = _make(desc, mid.group("a"), plus, days_ago) if desc else None
+                e = _make(desc, mid.group("a"), plus, days_ago, cur_code, cur_rate) if desc else None
                 if e is None:
                     return None
                 result.append(e)
@@ -187,13 +206,13 @@ def parse_simple(text: str) -> list[Expense] | None:
             pairs = _PAIRS.findall(part)
             if len(pairs) > 1 and _PAIRS.sub("", part).strip() == "":
                 for desc, raw in pairs:
-                    e = _make(desc, raw, plus, days_ago)
+                    e = _make(desc, raw, plus, days_ago, cur_code, cur_rate)
                     if e is None:
                         return None
                     result.append(e)
                 continue
             return None
-        e = _make(m.group("t1") or m.group("t2"), m.group("a1") or m.group("a2"), plus, days_ago)
+        e = _make(m.group("t1") or m.group("t2"), m.group("a1") or m.group("a2"), plus, days_ago, cur_code, cur_rate)
         if e is None:
             return None
         result.append(e)

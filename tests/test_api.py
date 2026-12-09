@@ -11,6 +11,12 @@ from app.api import make_app, validate_init_data
 from app.config import Settings
 from app.db import Database
 
+
+class FakeRates:
+    """Pretends the market rate is 2.5 lari per unit, except for a missing currency."""
+    async def get(self, code):
+        return None if code == "KZT" else (2.5, "курс НБГ")
+
 TOKEN = "123456:TEST"
 
 
@@ -38,7 +44,7 @@ async def client():
     db = Database(":memory:")
     await db.connect()
     settings = Settings(bot_token=TOKEN, timezone="Etc/GMT-4", allowed_users=frozenset({5}))
-    c = TestClient(TestServer(make_app(settings, db, None)))
+    c = TestClient(TestServer(make_app(settings, db, None, None, FakeRates())))
     await c.start_server()
     yield c, db
     await c.close()
@@ -185,3 +191,59 @@ async def test_static_files(client):
     c, _ = client
     for path in ("/static/app.js", "/static/style.css"):
         assert (await c.get(path)).status == 200, path
+
+
+async def test_savings_and_foreign_currency_through_api(client):
+    c, db = client
+    r = await c.post("/api/records", headers=H(), json={"amount": 100, "kind": "saving"})
+    assert r.status == 200
+    r = await c.post("/api/records", headers=H(), json={"amount": 20, "kind": "saving", "currency": "USD", "rate": 3})
+    assert r.status == 200
+    r = await c.post("/api/records", headers=H(), json={"amount": 30, "kind": "unsave"})
+    assert r.status == 200
+    s = await (await c.get("/api/summary?period=all", headers=H())).json()
+    assert s["savings_total"] == 130 and s["saved"] == 130
+    recs = (await (await c.get("/api/records?kind=saving&period=all", headers=H())).json())["records"]
+    assert len(recs) == 3
+    usd = next(x for x in recs if x["currency"] == "USD")
+    assert (usd["amount"], usd["orig_amount"], usd["rate"], usd["symbol"]) == (60.0, 20.0, 3.0, "$")
+    # correcting the rate re-prices the original sum
+    assert (await c.patch(f"/api/records/{usd['id']}", headers=H(), json={"rate": 2.5})).status == 200
+    assert (await db.get(5, usd["id"])).amount == 50.0
+    # a plain GEL record cannot take a rate
+    plain = next(x for x in recs if not x["currency"])
+    assert (await c.patch(f"/api/records/{plain['id']}", headers=H(), json={"rate": 2})).status == 400
+
+
+async def test_rate_endpoint_and_missing_rate(client):
+    c, _ = client
+    j = await (await c.get("/api/rate?code=usd", headers=H())).json()
+    assert j["rate"] == 2.5
+    assert (await c.get("/api/rate?code=XXX", headers=H())).status == 400
+    r = await c.post("/api/records", headers=H(), json={"text": "такси 1000 тенге"})
+    assert r.status == 422
+    r = await c.post("/api/records", headers=H(), json={"text": "обед 10 usd по курсу 2.6"})
+    assert r.status == 200
+
+
+async def test_rate_service_prefers_nbg_then_falls_back():
+    import httpx
+    from app.rates import RateService
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "nbg.gov.ge" in str(request.url):
+            if "KZT" in str(request.url):
+                return httpx.Response(200, json=[{"currencies": []}])
+            return httpx.Response(200, json=[{"currencies": [{"code": "USD", "quantity": 1, "rate": 2.6}]}])
+        return httpx.Response(200, json={"rates": {"KZT": 190.0}})
+
+    svc = RateService("GEL", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert await svc.get("USD") == (2.6, "курс НБГ")
+    rate, src = await svc.get("KZT")
+    assert round(rate, 5) == round(1 / 190, 5) and src == "рыночный курс"
+    assert await svc.get("GEL") == (1.0, "базовая валюта")
+
+    def down(request):
+        raise httpx.ConnectError("offline")
+    dead = RateService("GEL", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(down)))
+    assert await dead.get("USD") is None

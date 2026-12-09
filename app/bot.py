@@ -12,11 +12,13 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
 from aiohttp import web
 
 from .api import make_app
-from .categories import ALL_CATEGORIES, INCOME, find_category
+from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, find_category
+from .currencies import SYMBOLS
 from .config import Settings, load_settings
 from .db import Database
 from .llm import LLMClient
 from .parser import Expense, parse_simple
+from .rates import RateService, convert
 from .periods import PERIODS, period_range
 from .tz import user_tz
 
@@ -25,11 +27,13 @@ log = logging.getLogger(__name__)
 HELP = (
     "Привет! Я Domkapital — бот учёта расходов и доходов.\n\n"
     "Пишите текстом или голосом:\n"
-    "• кофе 8\n• такси 12 и продукты 64\n• вчера обед 350\n• +50000 зарплата\n\n"
+    "• кофе 8\n• такси 12 и продукты 64\n• вчера обед 350\n• +50000 зарплата\n"
+    "• в копилку 100 / из копилки 30\n• куртка 50 usd по курсу 2.7 (в другой валюте, курс по желанию)\n\n"
     "Команды:\n"
     "/stats — статистика (сегодня, неделя, месяц, год)\n"
     "/last — последние записи, их можно удалить\n"
     "/undo — отменить последнюю запись\n"
+    "/piggy — копилка\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -47,7 +51,7 @@ def bar(share: float, width: int = 10) -> str:
     return "🟦" * filled + "⬜" * (width - filled)
 
 
-def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Router:
+def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates: RateService | None = None) -> Router:
     router = Router()
     cur = settings.currency
 
@@ -75,18 +79,35 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             return f"\n⚠️ «{category}»: потрачено {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)"
         return ""
 
+    def money(v: float, code: str | None = None) -> str:
+        return f"{fmt(v)} {SYMBOLS.get(code, code) if code else cur}"
+
     async def save(msg: Message, items: list[Expense]) -> None:
         uid = msg.from_user.id
         now = datetime.now(timezone.utc)
+        converted = []
+        for e in items:
+            c = await convert(e, rates)
+            if c is None:
+                await msg.answer(f"Не смог узнать курс {e.currency}. Напишите его сами, например: "
+                                 f"«{e.description} {fmt(e.amount)} {e.currency} по курсу 2.7». Ничего не записал.")
+                return
+            converted.append(c)
         lines: list[str] = []
         rows: list[list[InlineKeyboardButton]] = []
         warnings: list[str] = []
-        for e in items:
+        for e, c in zip(items, converted):
             when = now - timedelta(days=e.days_ago)
-            rec_id = await db.add(uid, e.amount, e.description, e.category, when, e.kind)
-            icon, sign = ("💰", "+") if e.kind == "income" else ("✅", "")
+            rec_id = await db.add(uid, c.amount, e.description, e.category, when, e.kind,
+                                  c.currency, c.orig_amount, c.rate)
+            icon, sign = {"income": ("💰", "+"), "saving": ("🐷", ""), "unsave": ("🐷", "")}.get(e.kind, ("✅", ""))
             day = {0: "", 1: " (вчера)", 2: " (позавчера)"}.get(e.days_ago, f" ({e.days_ago} дн. назад)")
-            lines.append(f"{icon} {e.description} — {sign}{fmt(e.amount)} {cur} ({e.category}){day}")
+            if c.currency:
+                amount_txt = (f"{sign}{money(c.orig_amount, c.currency)} = {sign}{money(c.amount)} "
+                              f"(курс {fmt(c.rate)}, {c.source})")
+            else:
+                amount_txt = f"{sign}{money(c.amount)}"
+            lines.append(f"{icon} {e.description} — {amount_txt} ({e.category}){day}")
             if len(rows) < 8:
                 rows.append(row_buttons(rec_id, e.description))
             if e.kind == "expense":
@@ -94,10 +115,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
                 if w and w not in warnings:
                     warnings.append(w)
         if len(items) > 1:
-            exp = sum(e.amount for e in items if e.kind == "expense")
-            inc = sum(e.amount for e in items if e.kind == "income")
-            parts = ([f"расходы {fmt(exp)}"] if exp else []) + ([f"доходы {fmt(inc)}"] if inc else [])
+            sums = {k: sum(c.amount for e, c in zip(items, converted) if e.kind == k)
+                    for k in ("expense", "income", "saving", "unsave")}
+            names = {"expense": "расходы", "income": "доходы", "saving": "в копилку", "unsave": "из копилки"}
+            parts = [f"{names[k]} {fmt(v)}" for k, v in sums.items() if v]
             lines.append(f"Итого: {', '.join(parts)} {cur}")
+        if any(e.kind in ("saving", "unsave") for e in items):
+            lines.append(f"🐷 В копилке теперь: {money(await db.savings_total(uid))}")
         await msg.answer("\n".join(lines) + "".join(warnings),
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
@@ -127,14 +151,17 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         rows = await db.stats(user_id, since, until, "expense")
         totals = await db.totals(user_id, since, until)
         income, expense = totals.get("income", 0.0), totals.get("expense", 0.0)
+        saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
         lines = [f"📊 {PERIODS[period]} · {label}"]
-        if not rows and not income:
+        if not rows and not income and not saved:
             lines.append("\nЗаписей пока нет.")
         else:
             lines.append(f"\n💸 Расходы: {fmt(expense)} {cur}")
             if income:
                 lines.append(f"💰 Доходы: {fmt(income)} {cur}")
                 lines.append(f"📈 Баланс: {'+' if income >= expense else '−'}{fmt(abs(income - expense))} {cur}")
+            if saved:
+                lines.append(f"🐷 {'В копилку' if saved > 0 else 'Из копилки'}: {fmt(abs(saved))} {cur}")
             if rows:
                 lines.append("")
                 for c, s, n in rows:
@@ -174,8 +201,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         lines, kb = ["🕘 Последние записи:"], []
         for i, r in enumerate(rows, 1):
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
-            sign = "+" if r.kind == "income" else "−"
-            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(r.amount)} {cur} ({r.category})")
+            sign = {"income": "+", "saving": "🐷 "}.get(r.kind, "−")
+            orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
+            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(r.amount)} {cur}{orig} ({r.category})")
         buttons = [InlineKeyboardButton(text=f"❌ {i}", callback_data=f"del:{r.id}") for i, r in enumerate(rows, 1)]
         kb = [buttons[i:i + 5] for i in range(0, len(buttons), 5)]
         await msg.answer("\n".join(lines) + "\n\nНажмите ❌ с номером, чтобы удалить запись.",
@@ -195,6 +223,23 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             return
         data = await db.export_csv(msg.from_user.id, await tz_of(msg.from_user.id))
         await msg.answer_document(BufferedInputFile(data, filename="domkapital.csv"))
+
+    @router.message(Command("piggy", "kopilka"))
+    async def piggy(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        uid = msg.from_user.id
+        total = await db.savings_total(uid)
+        rows = [r for r in await db.search(uid, limit=200) if r.kind in ("saving", "unsave")][:8]
+        tz = await tz_of(uid)
+        lines = [f"🐷 В копилке: {money(total)}"]
+        for r in rows:
+            when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m")
+            sign = "+" if r.kind == "saving" else "−"
+            orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
+            lines.append(f"{when} {sign}{fmt(r.amount)} {cur}{orig}")
+        lines.append("\nПополнить: «в копилку 100» или «копилка 50 usd по курсу 2.7». Снять: «из копилки 30».")
+        await msg.answer("\n".join(lines))
 
     @router.message(Command("app"))
     async def app_cmd(msg: Message) -> None:
@@ -279,8 +324,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
         rec_id = int(cb.data.split(":", 1)[1])
         if await db.get(cb.from_user.id, rec_id) is None:
             return await cb.answer("Запись не найдена")
-        btns = [InlineKeyboardButton(text=("💰 " if c == INCOME else "") + c, callback_data=f"setc:{rec_id}:{i}")
-                for i, c in enumerate([*ALL_CATEGORIES, INCOME])]
+        btns = [InlineKeyboardButton(text={INCOME: "💰 "}.get(c, "🐷 " if c in EXTRA_CATEGORIES else "") + c,
+                                     callback_data=f"setc:{rec_id}:{i}")
+                for i, c in enumerate([*ALL_CATEGORIES, *EXTRA_CATEGORIES])]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
         await cb.answer()
@@ -291,7 +337,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
             return
         _, rec_id, idx = cb.data.split(":")
         try:
-            cat = [*ALL_CATEGORIES, INCOME][int(idx)]
+            cat = [*ALL_CATEGORIES, *EXTRA_CATEGORIES][int(idx)]
         except (ValueError, IndexError):
             return await cb.answer()
         row = await db.get(cb.from_user.id, int(rec_id))
@@ -340,10 +386,11 @@ async def run() -> None:
     log.info("Starting Domkapital (LLM %s)", "on" if llm else "off")
     bot = Bot(settings.bot_token)
     dp = Dispatcher()
-    dp.include_router(build_router(settings, db, llm))
+    rates = RateService("GEL")
+    dp.include_router(build_router(settings, db, llm, rates))
     runner = None
     if settings.webapp_url:
-        runner = web.AppRunner(make_app(settings, db, llm, bot))
+        runner = web.AppRunner(make_app(settings, db, llm, bot, rates))
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", settings.web_port).start()
         log.info("Mini App API on 127.0.0.1:%s, public URL %s", settings.web_port, settings.webapp_url)
