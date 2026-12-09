@@ -33,3 +33,12 @@ def test_unknown_category():
 @pytest.mark.parametrize("text", ["привет", "вчера потратил много на разное", "", "/stats", "кофе 0"])
 def test_not_simple(text):
     assert parse_simple(text) is None
+
+
+def test_two_without_separator():
+    r = parse_simple("такси 12 продукты 64")
+    assert [(e.description, e.amount) for e in r] == [("такси", 12.0), ("продукты", 64.0)]
+
+
+def test_text_without_amounts_still_goes_to_llm():
+    assert parse_simple("такси потом продукты") is None

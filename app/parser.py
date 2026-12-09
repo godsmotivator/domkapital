@@ -19,6 +19,9 @@ _PART = re.compile(
 )
 
 
+_PAIRS = re.compile(rf"([^\d]+?)\s+({_NUM})(?:\s*(?:р|руб|рублей|₽))?\.?(?:\s+|$)", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Expense:
     amount: float
@@ -41,6 +44,15 @@ def parse_simple(text: str) -> list[Expense] | None:
             continue
         m = _PART.match(part)
         if not m:
+            # «такси 12 продукты 64» — несколько пар «слово сумма» без разделителя
+            pairs = _PAIRS.findall(part)
+            if len(pairs) > 1 and _PAIRS.sub("", part).strip() == "":
+                for desc, raw in pairs:
+                    desc = desc.strip(" -—:")
+                    if not desc:
+                        return None
+                    result.append(Expense(_to_amount(raw), desc.lower(), categorize(desc)))
+                continue
             return None
         desc = (m.group("t1") or m.group("t2")).strip(" -—:")
         amount = _to_amount(m.group("a1") or m.group("a2"))
