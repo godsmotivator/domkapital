@@ -13,14 +13,15 @@ from .categories import INCOME, categorize
 
 _SPLIT = re.compile(r"\s*(?:(?<!\d),|,(?!\d)|;|\n|\s+и\s+|\s+\+\s+)\s*", re.IGNORECASE)
 _NUM = r"\d+(?:[.,]\d{1,2})?"
-_CUR = r"(?:\s*(?:р|руб|рублей|₽|\$|€|usd|eur))?\.?"
+_CURWORDS = r"(?:руб\w*|р|₽|\$|€|usd|eur|евро|долл\w*|лари|лар\w*|лап|ла|gel|₾)"
+_CUR = rf"(?:\s*{_CURWORDS})?\.?"
 # "кофе 8", "кофе 8.5 руб", "8 кофе", "кофе 1 200"
 _PART = re.compile(
     rf"^(?:(?P<t1>[^\d]+?)\s+(?P<a1>\d+(?:[  ]\d{{3}})*(?:[.,]\d{{1,2}})?)|(?P<a2>{_NUM})\s+(?P<t2>[^\d]+?))"
     rf"{_CUR}$",
     re.IGNORECASE,
 )
-_PAIRS = re.compile(rf"([^\d]+?)\s+({_NUM})(?:\s*(?:р|руб|рублей|₽))?\.?(?:\s+|$)", re.IGNORECASE)
+_PAIRS = re.compile(rf"([^\d]+?)\s+({_NUM})(?:\s*{_CURWORDS})?\.?(?:\s+|$)", re.IGNORECASE)
 _BARE_PLUS = re.compile(rf"^\+\s*(?P<a>{_NUM}){_CUR}$", re.IGNORECASE)
 _DAY = re.compile(r"^(сегодня|вчера|позавчера)\s+", re.IGNORECASE)
 _DAYS = {"сегодня": 0, "вчера": 1, "позавчера": 2}

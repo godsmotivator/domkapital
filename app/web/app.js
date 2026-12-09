@@ -13,7 +13,7 @@ const COLORS = {"Продукты": "#34a853", "Кафе и рестораны":
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 const S = {
-  page: "overview", period: "month", back: 0, sum: null, cur: "₽", cats: [], today: null,
+  page: "overview", period: "month", back: 0, sum: null, cur: "₾", cats: [], today: null,
   hist: {q: "", kind: "", category: "", items: [], more: false, loading: false},
 };
 

@@ -68,7 +68,7 @@ async def h():
 
 async def test_expense_income_and_stats(h):
     bot, db = h
-    assert "кофе — 8 ₽ (Кафе и рестораны)" in await bot.say("кофе 8")
+    assert "кофе — 8 ₾ (Кафе и рестораны)" in await bot.say("кофе 8")
     assert "💰" in await bot.say("+50000 зарплата")
     out = await bot.say("/stats")
     assert "Расходы: 8" in out and "Доходы: 50 000" in out and "Баланс" in out

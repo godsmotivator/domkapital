@@ -112,3 +112,24 @@ def test_no_control_characters_in_sources():
 def test_bonus_is_income():
     e = parse_simple("бонус 50")[0]
     assert (e.kind, e.category, e.amount) == ("income", "Доход", 50.0)
+
+
+@pytest.mark.parametrize("text,amount,kind", [
+    ("Бонус 50 лап.", 50, "income"),            # real voice transcript
+    ("Зарплата 160 лар.", 160, "income"),       # real voice transcript
+    ("кофе 8 лари", 8, "expense"),
+    ("такси 12 ₾", 12, "expense"),
+    ("обед 15 GEL", 15, "expense"),
+    ("зарплата 3 тысячи лари", 3000, "income"),
+    ("продукты 64.5 лари", 64.5, "expense"),
+])
+def test_lari_and_currency_words(text, amount, kind):
+    e = parse_simple(text)[0]
+    assert (e.amount, e.kind) == (amount, kind)
+
+
+def test_currency_words_in_multi_item_phrase():
+    r = parse_simple("такси 12 лари и продукты 64 лари")
+    assert [(e.description, e.amount) for e in r] == [("такси", 12.0), ("продукты", 64.0)]
+    r = parse_simple("такси 12 лари продукты 64 лари")
+    assert [(e.description, e.amount) for e in r] == [("такси", 12.0), ("продукты", 64.0)]

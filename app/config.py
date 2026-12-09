@@ -8,7 +8,7 @@ from dataclasses import dataclass
 class Settings:
     bot_token: str
     db_path: str = "data/domkapital.db"
-    currency: str = "₽"
+    currency: str = "₾"
     timezone: str = "UTC"
     # Mini App: public HTTPS URL (empty = Mini App disabled) and local port of the API server
     webapp_url: str = ""
@@ -44,7 +44,7 @@ def load_settings() -> Settings:
     return Settings(
         bot_token=token,
         db_path=os.environ.get("DB_PATH", "data/domkapital.db"),
-        currency=os.environ.get("CURRENCY", "₽"),
+        currency=os.environ.get("CURRENCY", "₾"),
         timezone=os.environ.get("TIMEZONE", "UTC"),
         webapp_url=os.environ.get("WEBAPP_URL", "").strip().rstrip("/"),
         web_port=int(os.environ.get("WEB_PORT", "18431")),
