@@ -9,6 +9,7 @@ class Settings:
     bot_token: str
     db_path: str = "data/domkapital.db"
     currency: str = "₽"
+    timezone: str = "UTC"
     # OpenAI-compatible API (OpenAI, Groq, ...). Optional: simple phrases work without it.
     llm_api_key: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
@@ -41,6 +42,7 @@ def load_settings() -> Settings:
         bot_token=token,
         db_path=os.environ.get("DB_PATH", "data/domkapital.db"),
         currency=os.environ.get("CURRENCY", "₽"),
+        timezone=os.environ.get("TIMEZONE", "UTC"),
         llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
         llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
         llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),

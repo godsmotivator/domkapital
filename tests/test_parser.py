@@ -42,3 +42,24 @@ def test_two_without_separator():
 
 def test_text_without_amounts_still_goes_to_llm():
     assert parse_simple("такси потом продукты") is None
+
+
+def test_income_plus_and_words():
+    a = parse_simple("+50000 зарплата")[0]
+    assert (a.kind, a.amount, a.category) == ("income", 50000.0, "Доход")
+    b = parse_simple("зарплата 50000")[0]
+    assert b.kind == "income"
+    c = parse_simple("+300")[0]
+    assert (c.kind, c.amount) == ("income", 300.0)
+
+
+def test_day_prefix():
+    r = parse_simple("вчера обед 350")
+    assert (r[0].days_ago, r[0].amount, r[0].kind) == (1, 350.0, "expense")
+    assert parse_simple("позавчера кофе 5")[0].days_ago == 2
+    assert parse_simple("кофе 5")[0].days_ago == 0
+
+
+def test_mixed_income_and_expense():
+    r = parse_simple("кофе 8 и +100 кэшбэк")
+    assert [e.kind for e in r] == ["expense", "income"]

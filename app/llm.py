@@ -5,16 +5,19 @@ import logging
 
 import httpx
 
-from .categories import ALL_CATEGORIES, OTHER
+from .categories import ALL_CATEGORIES, INCOME, OTHER
 from .parser import Expense
 
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "Ты разбираешь сообщения о личных тратах. Верни ТОЛЬКО JSON вида "
-    '{"expenses":[{"amount":число,"description":"кратко","category":"..."}]}. '
-    f"Категории: {', '.join(ALL_CATEGORIES)}. Если трат нет, верни {{\"expenses\":[]}}. "
-    "Сумма всегда положительное число."
+    "Ты разбираешь сообщения о личных тратах и доходах. Верни ТОЛЬКО JSON вида "
+    '{"expenses":[{"amount":число,"description":"кратко","category":"...","kind":"expense","days_ago":0}]}. '
+    f"Категории расходов: {', '.join(ALL_CATEGORIES)}. "
+    'kind: "expense" для трат, "income" для доходов (зарплата, перевод мне, возврат). '
+    "days_ago: сколько дней назад (сегодня 0, вчера 1, позавчера 2), по умолчанию 0. "
+    "Числа прописью переведи в цифры («тысяча двести» = 1200). "
+    f"Если трат и доходов нет, верни {{\"expenses\":[]}}. Сумма всегда положительное число."
 )
 
 
@@ -69,7 +72,14 @@ def parse_llm_json(content: str) -> list[Expense]:
         amount = float(item["amount"])
         if amount <= 0:
             continue
-        cat = item.get("category")
-        out.append(Expense(amount, str(item.get("description", "")).strip().lower() or "без описания",
-                           cat if cat in ALL_CATEGORIES else OTHER))
+        desc = str(item.get("description", "")).strip().lower() or "без описания"
+        try:
+            days_ago = max(0, min(365, int(item.get("days_ago", 0) or 0)))
+        except (TypeError, ValueError):
+            days_ago = 0
+        if item.get("kind") == "income":
+            out.append(Expense(amount, desc, INCOME, "income", days_ago))
+        else:
+            cat = item.get("category")
+            out.append(Expense(amount, desc, cat if cat in ALL_CATEGORIES else OTHER, "expense", days_ago))
     return out

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 OTHER = "Прочее"
+INCOME = "Доход"
 
 # category -> keyword stems (lowercase, matched as prefix of a word)
 CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -16,6 +17,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
     "Образование": ("курс", "книг", "обучен", "учёб", "учеб", "репетитор"),
 }
 
+# categories a user can pick for an expense
 ALL_CATEGORIES = [*CATEGORIES.keys(), OTHER]
 
 
@@ -27,3 +29,14 @@ def categorize(text: str) -> str:
             if any(w.startswith(s) for w in words):
                 return category
     return OTHER
+
+
+def find_category(name: str) -> str | None:
+    """Match user input like «продукты» or «кафе» to a category name."""
+    n = name.strip().lower().replace("ё", "е")
+    if not n:
+        return None
+    for c in ALL_CATEGORIES:
+        if c.lower().replace("ё", "е").startswith(n):
+            return c
+    return None

@@ -2,99 +2,192 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import Command
-from aiogram.types import BufferedInputFile, Message
+from aiogram.filters import Command, CommandObject
+from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message)
 
+from .categories import ALL_CATEGORIES, find_category
 from .config import Settings, load_settings
 from .db import Database
-from .llm import LLMClient, LLMError
+from .llm import LLMClient
 from .parser import Expense, parse_simple
+from .periods import PERIODS, period_range
 
 log = logging.getLogger(__name__)
 
 HELP = (
-    "Привет! Я Domkapital — бот учёта расходов.\n\n"
-    "Пишите траты текстом или голосом:\n"
-    "• кофе 8\n• такси 12 и продукты 64\n\n"
-    "Команды:\n/stats — статистика за месяц\n/last — последние траты\n"
-    "/undo — отменить последнюю трату\n/export — выгрузка в CSV"
+    "Привет! Я Domkapital — бот учёта расходов и доходов.\n\n"
+    "Пишите текстом или голосом:\n"
+    "• кофе 8\n• такси 12 и продукты 64\n• вчера обед 350\n• +50000 зарплата\n\n"
+    "Команды:\n"
+    "/stats — статистика (сегодня, неделя, месяц, год)\n"
+    "/last — последние записи, их можно удалить\n"
+    "/undo — отменить последнюю запись\n"
+    "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
+    "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
+    "/export — выгрузка в CSV (открывается в Excel)\n\n"
+    "Под каждой записью есть кнопки: отменить и сменить категорию."
 )
 
 
 def fmt(amount: float) -> str:
-    return f"{amount:,.2f}".replace(",", " ").rstrip("0").rstrip(".")
+    s = f"{amount:,.2f}".replace(",", " ")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def bar(share: float, width: int = 10) -> str:
+    filled = max(1, round(share * width)) if share > 0 else 0
+    return "█" * filled + "░" * (width - filled)
 
 
 def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Router:
     router = Router()
     cur = settings.currency
 
-    def allowed(msg: Message) -> bool:
-        return not settings.allowed_users or (msg.from_user and msg.from_user.id in settings.allowed_users)
+    def allowed(user_id: int | None) -> bool:
+        return not settings.allowed_users or (user_id is not None and user_id in settings.allowed_users)
 
-    async def save(msg: Message, expenses: list[Expense]) -> None:
+    async def tz_of(user_id: int) -> ZoneInfo:
+        for name in (await db.get_tz(user_id), settings.timezone, "UTC"):
+            if not name:
+                continue
+            try:
+                return ZoneInfo(name)
+            except ZoneInfoNotFoundError:
+                continue
+        return ZoneInfo("UTC")
+
+    def row_buttons(rec_id: int, label: str) -> list[InlineKeyboardButton]:
+        short = label[:14]
+        return [InlineKeyboardButton(text=f"↩️ {short}", callback_data=f"del:{rec_id}"),
+                InlineKeyboardButton(text="🏷 Категория", callback_data=f"cat:{rec_id}")]
+
+    async def budget_warning(user_id: int, category: str) -> str:
+        limit = (await db.get_budgets(user_id)).get(category)
+        if not limit:
+            return ""
+        tz = await tz_of(user_id)
+        since, _, _ = period_range("month", datetime.now(timezone.utc), tz)
+        spent = await db.spent_in_category(user_id, category, since)
+        if spent >= limit:
+            return f"\n🚨 Лимит «{category}» превышен: {fmt(spent)} из {fmt(limit)} {cur}"
+        if spent >= limit * 0.8:
+            return f"\n⚠️ «{category}»: потрачено {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)"
+        return ""
+
+    async def save(msg: Message, items: list[Expense]) -> None:
         uid = msg.from_user.id
-        for e in expenses:
-            await db.add(uid, e.amount, e.description, e.category)
-        lines = [f"✅ {e.description} — {fmt(e.amount)} {cur} ({e.category})" for e in expenses]
-        if len(expenses) > 1:
-            lines.append(f"Итого: {fmt(sum(e.amount for e in expenses))} {cur}")
-        await msg.answer("\n".join(lines))
+        now = datetime.now(timezone.utc)
+        lines: list[str] = []
+        rows: list[list[InlineKeyboardButton]] = []
+        warnings: list[str] = []
+        for e in items:
+            when = now - timedelta(days=e.days_ago)
+            rec_id = await db.add(uid, e.amount, e.description, e.category, when, e.kind)
+            icon, sign = ("💰", "+") if e.kind == "income" else ("✅", "")
+            day = {0: "", 1: " (вчера)", 2: " (позавчера)"}.get(e.days_ago, f" ({e.days_ago} дн. назад)")
+            lines.append(f"{icon} {e.description} — {sign}{fmt(e.amount)} {cur} ({e.category}){day}")
+            if len(rows) < 8:
+                rows.append(row_buttons(rec_id, e.description))
+            if e.kind == "expense":
+                w = await budget_warning(uid, e.category)
+                if w and w not in warnings:
+                    warnings.append(w)
+        if len(items) > 1:
+            exp = sum(e.amount for e in items if e.kind == "expense")
+            inc = sum(e.amount for e in items if e.kind == "income")
+            parts = ([f"расходы {fmt(exp)}"] if exp else []) + ([f"доходы {fmt(inc)}"] if inc else [])
+            lines.append(f"Итого: {', '.join(parts)} {cur}")
+        await msg.answer("\n".join(lines) + "".join(warnings),
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
     async def handle_text(msg: Message, text: str) -> None:
-        expenses = parse_simple(text)
-        if expenses is None and llm:
+        items = parse_simple(text)
+        if items is None and llm:
             try:
-                expenses = await llm.parse_expenses(text)
-            except (LLMError, Exception) as e:  # network errors too
+                items = await llm.parse_expenses(text)
+            except Exception as e:  # LLMError, network errors
                 log.warning("LLM parse failed: %s", e)
                 await msg.answer("Не получилось разобрать сообщение. Попробуйте формат «кофе 8».")
                 return
-        if not expenses:
-            await msg.answer("Не нашёл трат. Пример: «кофе 8» или «такси 12 и продукты 64».")
+        if not items:
+            await msg.answer("Не нашёл сумм. Пример: «кофе 8», «такси 12 и продукты 64», «+50000 зарплата».")
             return
-        await save(msg, expenses)
+        await save(msg, items)
 
+    # --- commands --------------------------------------------------------------
     @router.message(Command("start", "help"))
     async def start(msg: Message) -> None:
-        if allowed(msg):
+        if allowed(msg.from_user.id):
             await msg.answer(HELP)
+
+    async def render_stats(user_id: int, period: str) -> tuple[str, InlineKeyboardMarkup]:
+        tz = await tz_of(user_id)
+        since, until, label = period_range(period, datetime.now(timezone.utc), tz)
+        rows = await db.stats(user_id, since, until, "expense")
+        totals = await db.totals(user_id, since, until)
+        income, expense = totals.get("income", 0.0), totals.get("expense", 0.0)
+        lines = [f"📊 {PERIODS[period]} · {label}"]
+        if not rows and not income:
+            lines.append("\nЗаписей пока нет.")
+        else:
+            lines.append(f"\n💸 Расходы: {fmt(expense)} {cur}")
+            if income:
+                lines.append(f"💰 Доходы: {fmt(income)} {cur}")
+                lines.append(f"📈 Баланс: {'+' if income >= expense else '−'}{fmt(abs(income - expense))} {cur}")
+            if rows:
+                lines.append("")
+                for c, s, n in rows:
+                    lines.append(f"{bar(s / expense)} {c}: {fmt(s)} ({s / expense * 100:.0f}%)")
+        kb = [[InlineKeyboardButton(text=("• " if k == period else "") + v, callback_data=f"stats:{k}")
+               for k, v in PERIODS.items()]]
+        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
 
     @router.message(Command("stats"))
     async def stats(msg: Message) -> None:
-        if not allowed(msg):
+        if not allowed(msg.from_user.id):
             return
-        now = datetime.now(timezone.utc)
-        since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        rows = await db.stats(msg.from_user.id, since.isoformat(timespec="seconds"))
-        if not rows:
-            await msg.answer("В этом месяце трат пока нет.")
+        text, kb = await render_stats(msg.from_user.id, "month")
+        await msg.answer(text, reply_markup=kb)
+
+    @router.callback_query(F.data.startswith("stats:"))
+    async def stats_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
             return
-        total = sum(r[1] for r in rows)
-        lines = [f"📊 Расходы за {now.strftime('%m.%Y')}:"]
-        for c, s, n in rows:
-            lines.append(f"• {c}: {fmt(s)} {cur} ({s / total * 100:.0f}%, {n} шт.)")
-        lines.append(f"\nВсего: {fmt(total)} {cur}")
-        await msg.answer("\n".join(lines))
+        period = cb.data.split(":", 1)[1]
+        if period not in PERIODS:
+            return await cb.answer()
+        text, kb = await render_stats(cb.from_user.id, period)
+        if cb.message.text != text:
+            await cb.message.edit_text(text, reply_markup=kb)
+        await cb.answer()
 
     @router.message(Command("last"))
     async def last(msg: Message) -> None:
-        if not allowed(msg):
+        if not allowed(msg.from_user.id):
             return
         rows = await db.last(msg.from_user.id, 10)
         if not rows:
-            await msg.answer("Трат пока нет.")
+            await msg.answer("Записей пока нет.")
             return
-        await msg.answer("🕘 Последние траты:\n" + "\n".join(
-            f"{r.created_at[5:16].replace('T', ' ')} · {r.description} — {fmt(r.amount)} {cur} ({r.category})"
-            for r in rows))
+        tz = await tz_of(msg.from_user.id)
+        lines, kb = ["🕘 Последние записи:"], []
+        for i, r in enumerate(rows, 1):
+            when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
+            sign = "+" if r.kind == "income" else "−"
+            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(r.amount)} {cur} ({r.category})")
+        buttons = [InlineKeyboardButton(text=f"❌ {i}", callback_data=f"del:{r.id}") for i, r in enumerate(rows, 1)]
+        kb = [buttons[i:i + 5] for i in range(0, len(buttons), 5)]
+        await msg.answer("\n".join(lines) + "\n\nНажмите ❌ с номером, чтобы удалить запись.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
     @router.message(Command("undo"))
     async def undo(msg: Message) -> None:
-        if not allowed(msg):
+        if not allowed(msg.from_user.id):
             return
         r = await db.undo(msg.from_user.id)
         await msg.answer("Нечего отменять." if r is None else
@@ -102,14 +195,107 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
 
     @router.message(Command("export"))
     async def export(msg: Message) -> None:
-        if not allowed(msg):
+        if not allowed(msg.from_user.id):
             return
-        data = await db.export_csv(msg.from_user.id)
+        data = await db.export_csv(msg.from_user.id, await tz_of(msg.from_user.id))
         await msg.answer_document(BufferedInputFile(data, filename="domkapital.csv"))
 
+    @router.message(Command("tz"))
+    async def tz_cmd(msg: Message, command: CommandObject) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        uid = msg.from_user.id
+        if not command.args:
+            tz = await tz_of(uid)
+            await msg.answer(f"Ваш часовой пояс: {tz.key}\nСменить: /tz Europe/Moscow (или Asia/Dubai, Europe/Kyiv, Asia/Almaty...)")
+            return
+        try:
+            tz = ZoneInfo(command.args.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            await msg.answer("Не знаю такой пояс. Формат: /tz Europe/Moscow")
+            return
+        await db.set_tz(uid, tz.key)
+        await msg.answer(f"✅ Часовой пояс: {tz.key} (сейчас у вас {datetime.now(tz).strftime('%H:%M')})")
+
+    @router.message(Command("budget"))
+    async def budget(msg: Message, command: CommandObject) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        uid = msg.from_user.id
+        args = (command.args or "").strip()
+        if args:
+            parts = args.rsplit(None, 1)
+            cat = find_category(parts[0]) if len(parts) == 2 else None
+            try:
+                amount = float(parts[1].replace(",", ".").replace(" ", "")) if len(parts) == 2 else None
+            except ValueError:
+                amount = None
+            if cat is None or amount is None or amount < 0:
+                await msg.answer("Формат: /budget продукты 20000\nУбрать лимит: /budget продукты 0\n"
+                                 f"Категории: {', '.join(ALL_CATEGORIES)}")
+                return
+            await db.set_budget(uid, cat, amount)
+            await msg.answer(f"✅ Лимит «{cat}»: {fmt(amount)} {cur} в месяц" if amount else f"Лимит «{cat}» убран.")
+            return
+        budgets = await db.get_budgets(uid)
+        if not budgets:
+            await msg.answer("Лимитов пока нет. Задать: /budget продукты 20000\n"
+                             "Я предупрежу, когда потрачено 80% и когда лимит превышен.")
+            return
+        tz = await tz_of(uid)
+        since, _, _ = period_range("month", datetime.now(timezone.utc), tz)
+        lines = ["🎯 Лимиты на месяц:"]
+        for c, limit in budgets.items():
+            spent = await db.spent_in_category(uid, c, since)
+            lines.append(f"{bar(min(spent / limit, 1))} {c}: {fmt(spent)} из {fmt(limit)} ({spent / limit * 100:.0f}%)")
+        await msg.answer("\n".join(lines))
+
+    # --- buttons under records -------------------------------------------------
+    @router.callback_query(F.data.startswith("del:"))
+    async def delete_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        rec_id = int(cb.data.split(":", 1)[1])
+        row = await db.delete(cb.from_user.id, rec_id)
+        if row is None:
+            return await cb.answer("Уже удалено")
+        # drop this record's buttons from the message, keep the rest
+        old = cb.message.reply_markup.inline_keyboard if cb.message.reply_markup else []
+        kb = [r for r in old if not any(b.callback_data in (f"del:{rec_id}", f"cat:{rec_id}") for b in r)]
+        await cb.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=kb) if kb else None)
+        await cb.answer(f"Удалено: {row.description}")
+
+    @router.callback_query(F.data.startswith("cat:"))
+    async def category_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        rec_id = int(cb.data.split(":", 1)[1])
+        if await db.get(cb.from_user.id, rec_id) is None:
+            return await cb.answer("Запись не найдена")
+        btns = [InlineKeyboardButton(text=c, callback_data=f"setc:{rec_id}:{i}") for i, c in enumerate(ALL_CATEGORIES)]
+        kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+        await cb.answer()
+
+    @router.callback_query(F.data.startswith("setc:"))
+    async def set_category_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        _, rec_id, idx = cb.data.split(":")
+        try:
+            cat = ALL_CATEGORIES[int(idx)]
+        except (ValueError, IndexError):
+            return await cb.answer()
+        row = await db.get(cb.from_user.id, int(rec_id))
+        if row is None or not await db.set_category(cb.from_user.id, row.id, cat):
+            return await cb.answer("Запись не найдена")
+        await cb.message.edit_text(f"🏷 {row.description} — {fmt(row.amount)} {cur} → {cat}")
+        await cb.answer("Категория изменена")
+
+    # --- voice and text --------------------------------------------------------
     @router.message(F.voice)
     async def voice(msg: Message, bot: Bot) -> None:
-        if not allowed(msg):
+        if not allowed(msg.from_user.id):
             return
         if not llm:
             await msg.answer("Голос не настроен: задайте LLM_API_KEY на сервере.")
@@ -130,7 +316,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None) -> Rou
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def text(msg: Message) -> None:
-        if allowed(msg):
+        if allowed(msg.from_user.id):
             await handle_text(msg, msg.text)
 
     return router
