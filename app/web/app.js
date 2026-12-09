@@ -226,7 +226,7 @@ function seriesCaption(period, key) {
   return niceDate(key);
 }
 
-function renderOverview(s) {
+function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
   hero.append(el("div", "muted", "Расходы"), el("div", "big", "−" + money(s.expense)));
@@ -247,6 +247,14 @@ function renderOverview(s) {
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
   if (chips.children.length) hero.append(chips);
   root.append(hero);
+
+  if (recent && recent.length) {
+    root.append(el("div", "label", "Последние записи"));
+    const rc = el("div", "card flush"); recent.forEach(r => rc.append(recRow(r, true))); root.append(rc);
+    const all = el("button", "more", "Вся история");
+    all.onclick = () => { S.period = "all"; S.back = 0; S.hist.q = ""; S.hist.kind = ""; S.hist.category = ""; setPage("history"); };
+    root.append(all);
+  }
 
   root.append(el("div", "label", "По категориям"));
   const cc = el("div", "card");
@@ -300,16 +308,20 @@ function renderFilters() {
   f.append(sel);
 }
 
-async function loadHistory(reset) {
+async function loadHistory(reset, keep) {
   const h = S.hist; if (h.loading) return; h.loading = true;
-  if (reset) { h.items = []; }
-  const p = new URLSearchParams({period: S.period, back: S.back, limit: 30, skip: h.items.length});
+  const limit = reset && keep ? Math.min(100, Math.max(30, h.items.length)) : 30;
+  const p = new URLSearchParams({period: S.period, back: S.back, limit, skip: reset ? 0 : h.items.length});
   if (h.q) p.set("q", h.q); if (h.kind) p.set("kind", h.kind); if (h.category) p.set("category", h.category);
   try {
     const r = await api("/api/records?" + p);
-    S.today = r.today || S.today; h.items = h.items.concat(r.records); h.more = r.has_more;
-    renderHistory();
-  } catch (e) { if (e.status === 401) fatal(e); else toast("Не удалось загрузить записи"); }
+    S.today = r.today || S.today;
+    const items = (reset ? [] : h.items).concat(r.records);
+    const sig = JSON.stringify([items, r.has_more]);
+    h.items = items; h.more = r.has_more;
+    if (keep && sig === h.sig) return;
+    h.sig = sig; renderHistory();
+  } catch (e) { if (e.status === 401) fatal(e); else if (!keep) toast("Не удалось загрузить записи"); }
   finally { h.loading = false; }
 }
 
@@ -421,23 +433,43 @@ function setPage(p) {
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => { haptic("tap"); setPage(t.dataset.page); });
 $("fab").onclick = () => { haptic("tap"); openAdd(); };
 
-async function loadSummary() {
+async function loadSummary(quiet) {
   try {
-    const s = await api("/api/summary?period=" + S.period + "&back=" + S.back);
-    S.sum = s; S.cur = s.currency; S.cats = s.all_categories; S.today = s.today;
+    const wantRecent = S.page === "overview";
+    const [sum, rec] = await Promise.all([
+      api("/api/summary?period=" + S.period + "&back=" + S.back),
+      wantRecent ? api("/api/records?period=all&limit=5") : Promise.resolve(null),
+    ]);
+    S.sum = sum; S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today;
+    const key = S.page + "|" + JSON.stringify([sum, rec]);
+    if (quiet && key === S.lastKey) return;
+    S.lastKey = key;
     renderHeader();
-    if (S.page === "overview") renderOverview(s);
-    if (S.page === "limits") renderLimits(s);
-  } catch (e) { fatal(e); }
+    if (S.page === "overview") renderOverview(sum, rec ? rec.records : []);
+    if (S.page === "limits") renderLimits(sum);
+  } catch (e) { if (!quiet || e.status === 401) fatal(e); }
 }
 
-function refresh(afterChange) {
+function refresh(quiet) {
+  if (quiet !== true) S.lastKey = null;
   renderHeader();
-  if (S.page === "more") return renderMore();
-  const jobs = [loadSummary()];
-  if (S.page === "history") { renderFilters(); jobs.push(loadHistory(true)); }
+  if (S.page === "more") return quiet === true ? Promise.resolve() : renderMore();
+  const jobs = [loadSummary(quiet === true)];
+  if (S.page === "history") { if (quiet !== true) renderFilters(); jobs.push(loadHistory(true, quiet === true)); }
   return Promise.all(jobs);
 }
+
+/* the app stays open while records are added in the chat: refresh when it comes back and every 15 s */
+let autoBusy = false;
+async function autoRefresh() {
+  if (document.hidden || autoBusy || S.page === "more" || $("sheetBg").classList.contains("on")) return;
+  autoBusy = true;
+  try { await refresh(true); } finally { autoBusy = false; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) autoRefresh(); });
+window.addEventListener("focus", autoRefresh);
+if (tg && tg.onEvent) tg.onEvent("activated", autoRefresh);
+setInterval(autoRefresh, 15000);
 
 renderHeader();
 refresh();
