@@ -270,3 +270,20 @@ async def test_date_amount_filters_totals_and_clear_restore(client):
     assert (await (await c.post("/api/restore", headers=H(), json={"batch": r["batch"]})).json())["restored"] == 4
     assert len(await db.last(5, 10)) == 4
     assert (await c.post("/api/restore", headers=H(), json={"batch": r["batch"]})).status == 404  # only once
+
+
+async def test_tags_repeat_and_digest_setting_through_api(client):
+    c, db = client
+    r = await c.post("/api/records", headers=H(), json={"amount": 30, "category": "Здоровье", "description": "спортзал",
+                                                        "tags": "#спорт", "note": "абонемент", "repeat": "month"})
+    assert r.status == 200
+    rules = (await (await c.get("/api/recurring", headers=H())).json())["rules"]
+    assert len(rules) == 1 and rules[0]["when"].startswith("каждый месяц")
+    rec = (await (await c.get("/api/records", headers=H())).json())["records"][0]
+    assert (rec["tags"], rec["note"]) == ("спорт", "абонемент")
+    assert (await c.patch(f"/api/records/{rec['id']}", headers=H(), json={"tags": "", "note": "x"})).status == 200
+    assert (await db.get(5, rec["id"])).tags == ""
+    assert (await c.post("/api/recurring", headers=H(), json={"record_id": rec["id"], "period": "week"})).status == 200
+    assert (await c.delete(f"/api/recurring/{rules[0]['id']}", headers=H())).status == 200
+    assert (await c.post("/api/settings", headers=H(), json={"digest": False})).status == 200
+    assert (await (await c.get("/api/settings", headers=H())).json())["digest"] is False

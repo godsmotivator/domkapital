@@ -16,9 +16,13 @@ from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, find_
 from .currencies import SYMBOLS
 from .config import Settings, load_settings
 from .db import Database
+from .digest import build_digest
 from .llm import LLMClient
 from .parser import Expense, parse_simple
 from .rates import RateService, convert, valuate
+from .recurring import create_rules, describe, parse_command, run_due
+from .scheduler import run_forever
+from .tags import extract_meta
 from .periods import PERIODS, period_range
 from .tz import user_tz
 
@@ -34,6 +38,9 @@ HELP = (
     "/last — последние записи, их можно удалить\n"
     "/undo — отменить последнюю запись\n"
     "/piggy — копилка\n"
+    "/repeat — повторяющиеся платежи (пример: «каждый месяц 5 числа аренда 1200»)\n"
+    "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
+    "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -84,7 +91,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     def money(v: float, code: str | None = None) -> str:
         return f"{fmt(v)} {SYMBOLS.get(code, code) if code else cur}"
 
-    async def save(msg: Message, items: list[Expense]) -> None:
+    async def save(msg: Message, items: list[Expense], tags: str = "", note: str = "") -> None:
         uid = msg.from_user.id
         now = datetime.now(timezone.utc)
         converted = []
@@ -101,7 +108,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         for e, c in zip(items, converted):
             when = now - timedelta(days=e.days_ago)
             rec_id = await db.add(uid, c.amount, e.description, e.category, when, e.kind,
-                                  c.currency, c.orig_amount, c.rate)
+                                  c.currency, c.orig_amount, c.rate, tags=tags, note=note)
             icon, sign = {"income": ("💰", "+"), "saving": ("🐷", ""), "unsave": ("🐷", "")}.get(e.kind, ("✅", ""))
             day = {0: "", 1: " (вчера)", 2: " (позавчера)"}.get(e.days_ago, f" ({e.days_ago} дн. назад)")
             if c.currency:
@@ -124,14 +131,20 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             lines.append(f"Итого: {', '.join(parts)} {cur}")
         if any(e.kind in ("saving", "unsave") for e in items):
             lines.append(f"🐷 В копилке теперь: {money(await db.savings_total(uid))}")
+        if tags or note:
+            lines.append(" ".join(f"#{t}" for t in tags.split()) + (f" 📝 {note}" if note else ""))
         await msg.answer("\n".join(lines) + "".join(warnings),
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
     async def handle_text(msg: Message, text: str) -> None:
-        items = parse_simple(text)
-        if items is None and llm:
+        clean, tags, note = extract_meta(text)
+        repeat = parse_command(clean)
+        if repeat:
+            clean = repeat[2]
+        items = parse_simple(clean)
+        if items is None and llm and clean:
             try:
-                items = await llm.parse_expenses(text)
+                items = await llm.parse_expenses(clean)
             except Exception as e:  # LLMError, network errors
                 log.warning("LLM parse failed: %s", e)
                 await msg.answer("Не получилось разобрать сообщение. Попробуйте формат «кофе 8».")
@@ -139,7 +152,92 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not items:
             await msg.answer("Не нашёл сумм. Пример: «кофе 8», «такси 12 и продукты 64», «+50000 зарплата».")
             return
-        await save(msg, items)
+        if repeat:
+            await add_rules(msg, repeat[0], repeat[1], items, tags, note)
+        else:
+            await save(msg, items, tags, note)
+
+    async def add_rules(msg: Message, period: str, day: int | None, items: list[Expense], tags: str, note: str) -> None:
+        uid = msg.from_user.id
+        rules = await create_rules(db, rates, settings.timezone, uid, period, day, items, tags, note)
+        if rules is None:
+            await msg.answer("Не смог узнать курс. Добавьте «по курсу …». Ничего не записал.")
+            return
+        today = datetime.now(await tz_of(uid)).date()
+        lines, kb = [], []
+        for r in rules:
+            lines.append(f"🔁 {r['description']} — {money(r['amount'])}, {describe(r['period'], r['day'])}")
+            lines.append("Первый раз сегодня." if r["first"] == today else f"Первый раз {r['first']:%d.%m}.")
+            kb.append([InlineKeyboardButton(text=f"❌ Не повторять: {r['description'][:20]}",
+                                            callback_data=f"rdel:{r['id']}")])
+        await msg.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+        # a payment that falls today is posted at once
+        for item in await run_due(db, rates, settings.timezone, user_id=uid):
+            await msg.answer(f"✅ Записал за сегодня: {item['description']} — {money(item['amount'])}",
+                             reply_markup=InlineKeyboardMarkup(
+                                 inline_keyboard=[row_buttons(item["record_id"], item["description"])]))
+
+    async def rules_view(uid: int) -> tuple[str, InlineKeyboardMarkup | None]:
+        rules = await db.list_recurring(uid)
+        if not rules:
+            return ("Повторяющихся платежей нет."+chr(10)+"Добавить: «каждый месяц 5 числа аренда 1200», "
+                    "«еженедельно спортзал 30», «каждую пятницу в копилку 100».", None)
+        lines, kb = ["🔁 Повторяющиеся платежи:"], []
+        for i, r in enumerate(rules, 1):
+            when = datetime.fromisoformat(r["next_date"]).strftime("%d.%m")
+            lines.append(f"{i}. {r['description']} — {money(r['amount'])}, {describe(r['period'], r['day'])} "
+                         f"(следующий {when})")
+            kb.append(InlineKeyboardButton(text=f"❌ {i}", callback_data=f"rdel:{r['id']}"))
+        lines.append(chr(10) + "Нажмите ❌ с номером, чтобы отключить. Уже записанное останется.")
+        return chr(10).join(lines), InlineKeyboardMarkup(inline_keyboard=[kb[i:i + 5] for i in range(0, len(kb), 5)])
+
+    @router.message(Command("repeat"))
+    async def repeat_cmd(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        text, kb = await rules_view(msg.from_user.id)
+        await msg.answer(text, reply_markup=kb)
+
+    @router.callback_query(F.data.startswith("rdel:"))
+    async def rule_delete_cb(cb: CallbackQuery) -> None:
+        if not allowed(cb.from_user.id):
+            return
+        ok = await db.delete_recurring(cb.from_user.id, int(cb.data.split(":", 1)[1]))
+        if ok:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.answer("Больше не повторяется" if ok else "Уже отключено")
+
+    @router.message(Command("week"))
+    async def week_cmd(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        text = await build_digest(db, settings, msg.from_user.id)
+        await msg.answer(text or "За эту и прошлую неделю записей нет.")
+
+    @router.message(Command("digest"))
+    async def digest_cmd(msg: Message, command: CommandObject) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        uid = msg.from_user.id
+        arg = (command.args or "").strip().lower()
+        if arg in ("on", "off", "вкл", "выкл"):
+            await db.set_digest(uid, arg in ("on", "вкл"))
+        enabled, _ = await db.digest_state(uid)
+        await msg.answer("🗓 Итог недели по воскресеньям в 20:00: " + ("включён" if enabled else "выключен") +
+                         chr(10) + "Изменить: /digest on или /digest off. Посмотреть сейчас: /week")
+
+    @router.message(Command("tags"))
+    async def tags_cmd(msg: Message) -> None:
+        if not allowed(msg.from_user.id):
+            return
+        uid = msg.from_user.id
+        since, until, label = period_range("month", datetime.now(timezone.utc), await tz_of(uid))
+        rows = await db.tag_stats(uid, since, until)
+        if not rows:
+            await msg.answer("В этом месяце трат с тегами нет. Пример: «такси 12 #отпуск».")
+            return
+        await msg.answer(chr(10).join([f"🏷 Траты по тегам · {label}"] +
+                                      [f"#{t}: {money(a)} ({n})" for t, a, n in rows[:20]]))
 
     # --- commands --------------------------------------------------------------
     @router.message(Command("start", "help"))
@@ -414,9 +512,11 @@ async def run() -> None:
                 text="Приложение", web_app=WebAppInfo(url=settings.webapp_url)))
         except Exception as e:
             log.warning("Could not set menu button: %s", e)
+    jobs = asyncio.create_task(run_forever(bot, db, settings, rates))
     try:
         await dp.start_polling(bot)
     finally:
+        jobs.cancel()
         if runner:
             await runner.cleanup()
         await db.close()

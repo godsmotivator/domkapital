@@ -26,6 +26,8 @@ from .config import Settings
 from .db import Database, Row
 from .llm import LLMClient
 from .parser import parse_simple
+from .recurring import create_rules, describe, parse_command, rule_from_record, run_due
+from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
@@ -120,7 +122,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         local = datetime.fromisoformat(r.created_at).astimezone(tz)
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
                 "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M"),
-                "currency": r.currency, "orig_amount": r.orig_amount, "rate": r.rate,
+                "currency": r.currency, "orig_amount": r.orig_amount, "rate": r.rate, "tags": r.tags, "note": r.note,
                 "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
 
     def int_param(request: web.Request, name: str, default: int, lo: int, hi: int) -> int:
@@ -215,7 +217,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
             "top": [rec_json(r, tz) for r in await db.top(uid, since, until, 5)],
-            "budgets": budgets, "all_categories": ALL_CATEGORIES, "income_category": INCOME,
+            "budgets": budgets, "tags": [{"name": t, "amount": a, "count": n}
+                                          for t, a, n in await db.tag_stats(uid, since, until)], "all_categories": ALL_CATEGORIES, "income_category": INCOME,
         })
 
     # ---- history --------------------------------------------------------------
@@ -259,8 +262,12 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if text:  # quick text entry, same as in the chat
             if len(text) > 500:
                 return web.json_response({"error": "too_long"}, status=400)
+            text, tags, note = extract_meta(text)
+            repeat = parse_command(text)
+            if repeat:
+                text = repeat[2]
             items = parse_simple(text)
-            if items is None and llm:
+            if items is None and llm and text:
                 try:
                     items = await llm.parse_expenses(text)
                 except Exception as e:
@@ -269,12 +276,17 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             if not items:
                 return web.json_response({"error": "no_amounts"}, status=422)
             now = datetime.now(timezone.utc)
+            if repeat:
+                if await create_rules(db, rates, settings.timezone, uid, repeat[0], repeat[1], items, tags, note) is None:
+                    return web.json_response({"error": "no_rate"}, status=422)
+                await run_due(db, rates, settings.timezone, user_id=uid)
+                return web.json_response({"added": len(items), "repeat": True})
             converted = [await convert(e, rates) for e in items]
             if any(c is None for c in converted):
                 return web.json_response({"error": "no_rate"}, status=422)
             for e, c in zip(items, converted):
                 await db.add(uid, c.amount, e.description, e.category, now - timedelta(days=e.days_ago), e.kind,
-                             c.currency, c.orig_amount, c.rate)
+                             c.currency, c.orig_amount, c.rate, tags=tags, note=note)
             return web.json_response({"added": len(items)})
         # structured entry from the form
         try:
@@ -302,8 +314,11 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if when is None:
             return web.json_response({"error": "bad_date"}, status=400)
         default_desc = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}.get(kind, (category or "").lower())
-        await db.add(uid, conv.amount, description or default_desc, category, when, kind,
-                     conv.currency, conv.orig_amount, conv.rate)
+        rec_id = await db.add(uid, conv.amount, description or default_desc, category, when, kind,
+                              conv.currency, conv.orig_amount, conv.rate, tags=normalize_tags(body.get("tags")),
+                              note=str(body.get("note") or "").strip()[:200])
+        if body.get("repeat") in ("week", "month"):
+            await rule_from_record(db, settings.timezone, uid, rec_id, body["repeat"])
         return web.json_response({"added": 1})
 
     @routes.post("/api/clear")
@@ -374,6 +389,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             if not (0 < rate < 1e9) or not row.currency:
                 return web.json_response({"error": "bad_rate"}, status=400)
             fields["rate"] = rate
+        if "tags" in body:
+            fields["tags"] = normalize_tags(body["tags"])
+        if "note" in body:
+            fields["note"] = str(body["note"] or "").strip()[:200]
         if "description" in body:
             desc = str(body["description"]).strip()[:100].lower()
             if not desc:
@@ -412,6 +431,35 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
             "total": await db.savings_total(uid), "holdings": holdings, "all_categories": ALL_CATEGORIES})
 
+    @routes.get("/api/recurring")
+    async def recurring_list(request: web.Request):
+        rules = await db.list_recurring(request["uid"])
+        return web.json_response({"rules": [
+            {"id": r["id"], "description": r["description"], "amount": r["amount"], "category": r["category"],
+             "kind": r["kind"], "next_date": r["next_date"], "when": describe(r["period"], r["day"])}
+            for r in rules]})
+
+    @routes.post("/api/recurring")
+    async def recurring_add(request: web.Request):
+        try:
+            body = await request.json()
+            record_id, period = int(body["record_id"]), str(body["period"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        rule_id = await rule_from_record(db, settings.timezone, request["uid"], record_id, period)
+        if rule_id is None:
+            return web.json_response({"error": "bad_request"}, status=400)
+        return web.json_response({"id": rule_id})
+
+    @routes.delete("/api/recurring/{rid}")
+    async def recurring_delete(request: web.Request):
+        try:
+            rid = int(request.match_info["rid"])
+        except ValueError:
+            return web.json_response({"error": "bad_id"}, status=400)
+        ok = await db.delete_recurring(request["uid"], rid)
+        return web.json_response({"deleted": ok}, status=200 if ok else 404)
+
     @routes.get("/api/rate")
     async def get_rate(request: web.Request):
         code = request.query.get("code", "").upper()
@@ -426,11 +474,20 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     async def get_settings(request: web.Request):
         tz = await user_tz(db, settings.timezone, request["uid"])
         zones = COMMON_TZ if tz.key in COMMON_TZ else [tz.key, *COMMON_TZ]
+        digest, _ = await db.digest_state(request["uid"])
         return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency,
+                                  "digest": digest,
                                   "currencies": [{"code": c, "symbol": s} for c, s in SYMBOLS.items()]})
 
     @routes.post("/api/settings")
     async def post_settings(request: web.Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and "digest" in body:
+            await db.set_digest(request["uid"], bool(body["digest"]))
+            return web.json_response({"ok": True})
         try:
             name = str((await request.json()).get("timezone", ""))
             ZoneInfo(name)

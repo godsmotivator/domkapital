@@ -170,3 +170,8 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .hbar { color: var(--hint); font-size: 13px; margin: 6px 4px 2px; }
 .hbar b { color: var(--text); font-weight: 600; }
 .danger-note { background: #ef444422; color: var(--text); border-radius: 12px; padding: 12px; margin: 10px 0; font-size: 14px; }
+.rec .m.tags { color: var(--accent); }
+.tagchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tagchips .chip { border: 0; color: var(--text); }
+.viewdel { border: 0; background: none; color: var(--hint); font-size: 16px; padding: 6px 4px 6px 10px; }
+.row input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }

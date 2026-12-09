@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS expenses (
     kind TEXT NOT NULL DEFAULT 'expense',
     currency TEXT,
     orig_amount REAL,
-    rate REAL
+    rate REAL,
+    tags TEXT,
+    note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_expenses_user_date ON expenses(user_id, created_at);
 CREATE TABLE IF NOT EXISTS trash (
@@ -37,6 +39,22 @@ CREATE TABLE IF NOT EXISTS trash (
     currency TEXT,
     orig_amount REAL,
     rate REAL
+);
+CREATE TABLE IF NOT EXISTS recurring (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    currency TEXT,
+    orig_amount REAL,
+    rate REAL,
+    tags TEXT,
+    note TEXT,
+    period TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    next_date TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id INTEGER PRIMARY KEY,
@@ -62,9 +80,14 @@ class Row:
     currency: str | None = None      # None = the base currency
     orig_amount: float | None = None
     rate: float | None = None        # base currency per 1 unit of `currency`
+    tags: str = ""                   # space separated, lowercase
+    note: str = ""
 
 
-_COLS = "id, amount, description, category, created_at, kind, currency, orig_amount, rate"
+_COLS = ("id, amount, description, category, created_at, kind, currency, orig_amount, rate, "
+         "COALESCE(tags,''), COALESCE(note,'')")
+# everything a record consists of (what clearing moves to the trash and restore brings back)
+_DATA = "user_id, amount, description, category, created_at, kind, currency, orig_amount, rate, tags, note"
 
 
 class Database:
@@ -85,6 +108,14 @@ class Database:
         for col, typ in (("currency", "TEXT"), ("orig_amount", "REAL"), ("rate", "REAL")):
             if col not in cols:
                 await self._conn.execute(f"ALTER TABLE expenses ADD COLUMN {col} {typ}")
+        for table, col, typ in (("expenses", "tags", "TEXT"), ("expenses", "note", "TEXT"), ("trash", "tags", "TEXT"),
+                                ("trash", "note", "TEXT"), ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
+                                ("user_settings", "last_digest", "TEXT")):
+            cur = await self._conn.execute(f"PRAGMA table_info({table})")
+            if col not in [r[1] for r in await cur.fetchall()]:
+                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        # SQLite lowers only ASCII; searching Russian notes needs Python's lower()
+        await self._conn.create_function("ulower", 1, lambda v: v.lower() if isinstance(v, str) else v)
         limit = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
         await self._conn.execute("DELETE FROM trash WHERE deleted_at<?", (limit,))  # cleared history is kept 30 days
         await self._conn.commit()
@@ -101,13 +132,12 @@ class Database:
     # --- records -------------------------------------------------------------
     async def add(self, user_id: int, amount: float, description: str, category: str,
                   when: datetime | None = None, kind: str = "expense", currency: str | None = None,
-                  orig_amount: float | None = None, rate: float | None = None) -> int:
+                  orig_amount: float | None = None, rate: float | None = None, tags: str = "", note: str = "") -> int:
         when = when or datetime.now(timezone.utc)
         cur = await self.conn.execute(
-            "INSERT INTO expenses(user_id, amount, description, category, created_at, kind, currency, orig_amount, rate) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            f"INSERT INTO expenses({_DATA}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (user_id, amount, description, category, when.astimezone(timezone.utc).isoformat(timespec="seconds"), kind,
-             currency, orig_amount, rate),
+             currency, orig_amount, rate, tags, note),
         )
         await self.conn.commit()
         return cur.lastrowid
@@ -179,6 +209,71 @@ class Database:
             "FROM expenses WHERE user_id=? AND kind IN ('saving','unsave') GROUP BY currency", (user_id,))
         return [(c, float(q), float(cost)) for c, q, cost in await cur.fetchall() if abs(q) > 1e-9]
 
+    # --- repeating payments --------------------------------------------------
+    async def add_recurring(self, user_id: int, *, amount: float, description: str, category: str, kind: str,
+                            period: str, day: int, next_date: str, currency: str | None = None,
+                            orig_amount: float | None = None, rate: float | None = None, tags: str = "",
+                            note: str = "") -> int:
+        cur = await self.conn.execute(
+            "INSERT INTO recurring(user_id, amount, description, category, kind, currency, orig_amount, rate, tags, "
+            "note, period, day, next_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user_id, amount, description, category, kind, currency, orig_amount, rate, tags, note, period, day,
+             next_date))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def list_recurring(self, user_id: int | None = None) -> list[dict]:
+        keys = ("id", "user_id", "amount", "description", "category", "kind", "currency", "orig_amount", "rate",
+                "tags", "note", "period", "day", "next_date")
+        where, args = ("WHERE user_id=?", (user_id,)) if user_id is not None else ("", ())
+        cur = await self.conn.execute(f"SELECT {', '.join(keys)} FROM recurring {where} ORDER BY next_date, id", args)
+        return [dict(zip(keys, r)) for r in await cur.fetchall()]
+
+    async def delete_recurring(self, user_id: int, rule_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM recurring WHERE id=? AND user_id=?", (rule_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def set_recurring_next(self, rule_id: int, next_date: str) -> None:
+        await self.conn.execute("UPDATE recurring SET next_date=? WHERE id=?", (next_date, rule_id))
+        await self.conn.commit()
+
+    # --- tags ----------------------------------------------------------------
+    async def tag_stats(self, user_id: int, since: str = "0001-01-01", until: str = "9999-12-31") -> list[tuple[str, float, int]]:
+        """Expense totals per tag; a record with two tags counts in both."""
+        cur = await self.conn.execute(
+            "SELECT tags, amount FROM expenses WHERE user_id=? AND kind='expense' AND COALESCE(tags,'')<>'' "
+            "AND created_at>=? AND created_at<?", (user_id, since, until))
+        sums: dict[str, list] = {}
+        for tags, amount in await cur.fetchall():
+            for t in tags.split():
+                entry = sums.setdefault(t, [0.0, 0])
+                entry[0] += amount
+                entry[1] += 1
+        return sorted(((t, round(a, 2), n) for t, (a, n) in sums.items()), key=lambda x: -x[1])
+
+    # --- weekly digest -------------------------------------------------------
+    async def users(self) -> list[int]:
+        cur = await self.conn.execute("SELECT DISTINCT user_id FROM expenses")
+        return [r[0] for r in await cur.fetchall()]
+
+    async def digest_state(self, user_id: int) -> tuple[bool, str | None]:
+        cur = await self.conn.execute("SELECT digest, last_digest FROM user_settings WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        return (bool(r[0]), r[1]) if r else (True, None)
+
+    async def set_digest(self, user_id: int, enabled: bool) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_settings(user_id, digest) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest", (user_id, int(enabled)))
+        await self.conn.commit()
+
+    async def mark_digest(self, user_id: int, week: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_settings(user_id, last_digest) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
+        await self.conn.commit()
+
     # --- settings & budgets --------------------------------------------------
     async def get_tz(self, user_id: int) -> str | None:
         cur = await self.conn.execute("SELECT tz FROM user_settings WHERE user_id=?", (user_id,))
@@ -223,10 +318,14 @@ class Database:
             sql.append("AND amount>=?"); args.append(min_amount)
         if max_amount is not None:
             sql.append("AND amount<=?"); args.append(max_amount)
-        if q:
+        if q.startswith("#") and len(q) > 1:  # exact tag
+            sql.append("AND (' ' || COALESCE(tags,'') || ' ') LIKE ?")
+            args.append(f"% {q[1:].lower()} %")
+        elif q:
             esc = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            sql.append("AND (description LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')")
-            args += [f"%{esc}%", f"%{esc}%"]
+            cols = ("description", "category", "tags", "note")
+            sql.append("AND (" + " OR ".join(f"ulower({c}) LIKE ? ESCAPE '\\'" for c in cols) + ")")
+            args += [f"%{esc}%"] * len(cols)
         return " ".join(sql), args
 
     async def search(self, user_id: int, *, limit: int = 30, offset: int = 0, **filters) -> list[Row]:
@@ -255,18 +354,16 @@ class Database:
         batch = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         await self.conn.execute(
-            "INSERT INTO trash(batch, deleted_at, user_id, amount, description, category, created_at, kind, "
-            f"currency, orig_amount, rate) SELECT ?, ?, user_id, amount, description, category, created_at, kind, "
-            f"currency, orig_amount, rate FROM expenses {where}", [batch, now, *args])
+            f"INSERT INTO trash(batch, deleted_at, {_DATA}) SELECT ?, ?, {_DATA} FROM expenses {where}",
+            [batch, now, *args])
         await self.conn.execute(f"DELETE FROM expenses {where}", args)
         await self.conn.commit()
         return {**info, "batch": batch}
 
     async def restore(self, user_id: int, batch: str) -> int:
         cur = await self.conn.execute(
-            "INSERT INTO expenses(user_id, amount, description, category, created_at, kind, currency, orig_amount, rate) "
-            "SELECT user_id, amount, description, category, created_at, kind, currency, orig_amount, rate "
-            "FROM trash WHERE batch=? AND user_id=? ORDER BY created_at", (batch, user_id))
+            f"INSERT INTO expenses({_DATA}) SELECT {_DATA} FROM trash WHERE batch=? AND user_id=? ORDER BY created_at",
+            (batch, user_id))
         n = cur.rowcount
         await self.conn.execute("DELETE FROM trash WHERE batch=? AND user_id=?", (batch, user_id))
         await self.conn.commit()
@@ -286,10 +383,11 @@ class Database:
 
     async def update_record(self, user_id: int, rec_id: int, *, amount: float | None = None,
                             description: str | None = None, category: str | None = None,
-                            created_at: str | None = None, rate: float | None = None) -> bool:
+                            created_at: str | None = None, rate: float | None = None, tags: str | None = None,
+                            note: str | None = None) -> bool:
         kind = None if category is None else kind_for_category(category)
         fields = {"amount": amount, "description": description, "category": category, "kind": kind,
-                  "created_at": created_at}
+                  "created_at": created_at, "tags": tags, "note": note}
         row = await self.get(user_id, rec_id) if (amount is not None or rate is not None) else None
         if row and row.currency and row.orig_amount:
             if rate is not None:  # a corrected rate re-prices the original sum
@@ -309,13 +407,13 @@ class Database:
     async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc, since: str = "0001-01-01",
                          until: str = "9999-12-31") -> bytes:
         cur = await self.conn.execute(
-            "SELECT created_at, kind, amount, category, description, currency, orig_amount, rate FROM expenses "
+            "SELECT created_at, kind, amount, category, description, currency, orig_amount, rate, tags, note FROM expenses "
             "WHERE user_id=? AND created_at>=? AND created_at<? ORDER BY created_at, id", (user_id, since, until))
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
-        w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate"])
+        w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate", "tags", "note"])
         names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}
-        for created, kind, amount, category, desc, currency, orig, rate in await cur.fetchall():
+        for created, kind, amount, category, desc, currency, orig, rate, tags, note in await cur.fetchall():
             local = datetime.fromisoformat(created).astimezone(tz).strftime("%Y-%m-%d %H:%M")
-            w.writerow([local, names.get(kind, "расход"), amount, category, desc, currency or "", orig or "", rate or ""])
+            w.writerow([local, names.get(kind, "расход"), amount, category, desc, currency or "", orig or "", rate or "", tags or "", note or ""])
         return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM so Excel reads UTF-8

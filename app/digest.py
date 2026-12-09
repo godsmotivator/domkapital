@@ -1,0 +1,78 @@
+"""The weekly summary the bot sends on Sunday evening (and on /week)."""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+
+from .config import Settings
+from .db import Database
+from .periods import period_range
+from .tz import user_tz
+
+SEND_WEEKDAY, SEND_HOUR = 6, 20  # Sunday, from 20:00 local
+
+
+def _n(v: float) -> str:
+    return f"{v:,.2f}".replace(",", " ").rstrip("0").rstrip(".")
+
+
+def _change(now: float, before: float) -> str:
+    if not before:
+        return ""
+    pct = round((now - before) / before * 100)
+    return " (как на прошлой неделе)" if pct == 0 else f" ({'▲' if pct > 0 else '▼'} {abs(pct)}%)"
+
+
+async def build_digest(db: Database, settings: Settings, user_id: int, now: datetime | None = None) -> str | None:
+    """Text for the current week, or None when there is nothing to report."""
+    now = now or datetime.now(timezone.utc)
+    cur = settings.currency
+    tz = await user_tz(db, settings.timezone, user_id)
+    since, until, label = period_range("week", now, tz)
+    psince, puntil, _ = period_range("week", now, tz, -1)
+    totals, prev = await db.totals(user_id, since, until), await db.totals(user_id, psince, puntil)
+    if not totals and not prev:
+        return None
+    expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
+    saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
+    lines = [f"🗓 Итог недели · {label}", "",
+             f"💸 Расходы: {_n(expense)} {cur}{_change(expense, prev.get('expense', 0.0))}"]
+    if income:
+        lines.append(f"💰 Доходы: {_n(income)} {cur}")
+    if saved:
+        lines.append(f"🐷 {'В копилку' if saved > 0 else 'Из копилки'}: {_n(abs(saved))} {cur}")
+    before = {c: s for c, s, _ in await db.stats(user_id, psince, puntil)}
+    rows = await db.stats(user_id, since, until)
+    if rows:
+        lines += ["", "Больше всего:"]
+        lines += [f"• {c}: {_n(s)} {cur}{_change(s, before.get(c, 0.0))}" for c, s, _ in rows[:3]]
+        top = await db.top(user_id, since, until, 1)
+        if top:
+            lines.append(f"\nСамая крупная трата: {top[0].description} — {_n(top[0].amount)} {cur}")
+    today = now.astimezone(tz).date()
+    soon = [r for r in await db.list_recurring(user_id)
+            if 0 < (date.fromisoformat(r["next_date"]) - today).days <= 7]
+    if soon:
+        lines += ["", "На следующей неделе по расписанию:"]
+        lines += [f"• {date.fromisoformat(r['next_date']):%d.%m} {r['description']} — {_n(r['amount'])} {cur}"
+                  for r in sorted(soon, key=lambda r: r["next_date"])]
+    return "\n".join(lines)
+
+
+async def due_digests(db: Database, settings: Settings, now: datetime | None = None) -> list[tuple[int, str, str]]:
+    """(user_id, week key, text) for everyone whose Sunday evening has come and was not served yet."""
+    now = now or datetime.now(timezone.utc)
+    users = set(settings.allowed_users) or set(await db.users())
+    out = []
+    for uid in users:
+        tz = await user_tz(db, settings.timezone, uid)
+        local = now.astimezone(tz)
+        if local.weekday() != SEND_WEEKDAY or local.hour < SEND_HOUR:
+            continue
+        week = "{}-W{:02d}".format(*local.isocalendar()[:2])
+        enabled, last = await db.digest_state(uid)
+        if not enabled or last == week:
+            continue
+        text = await build_digest(db, settings, uid, now)
+        if text:
+            out.append((uid, week, text))
+    return out

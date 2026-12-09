@@ -105,6 +105,33 @@ function catChips(selected, onPick, list) {
 }
 const num = v => parseFloat(String(v).replace(/\s/g, "").replace(",", "."));
 
+function repeatSelect() {
+  const sel = el("select");
+  for (const [v, t] of [["", "Не повторять"], ["week", "Каждую неделю"], ["month", "Каждый месяц"]]) sel.append(new Option(t, v));
+  return sel;
+}
+function openRecurring() {
+  openSheet(async sh => {
+    sh.append(el("h3", "", "Повторяющиеся платежи"));
+    const box = el("div", "card flush"); sh.append(box);
+    sh.append(el("div", "hint", "Добавить: в форме новой записи выберите «Повторять», или напишите боту «каждый месяц 5 числа аренда 1200»."));
+    const add = el("button", "btn", "＋ Добавить"); add.onclick = () => openAdd("expense"); sh.append(add);
+    const load = async () => {
+      let rules; try { rules = (await api("/api/recurring")).rules; } catch (e) { return toast("Не удалось загрузить"); }
+      box.replaceChildren();
+      if (!rules.length) box.append(el("div", "empty", "Пока ничего не повторяется."));
+      for (const r of rules) {
+        const row = el("div", "rec"), ico = el("div", "ico", ICONS[r.category] || "🔁"), main = el("div", "main");
+        main.append(el("div", "d", r.description), el("div", "m", r.when + " · следующий " + niceDate(r.next_date)));
+        const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Отключить");
+        del.onclick = async () => { try { await send("DELETE", "/api/recurring/" + r.id); haptic("success"); toast("Отключено"); load(); } catch (e) { toast("Не получилось"); } };
+        row.append(ico, main, el("div", "a", money(r.amount)), del); box.append(row);
+      }
+    };
+    load();
+  });
+}
+
 /* ---------- records ---------- */
 function recRow(r, withDate) {
   const b = el("button", "rec");
@@ -113,6 +140,7 @@ function recRow(r, withDate) {
   const meta = el("div", "m", (withDate ? niceDate(r.date) : r.time) + " · " + r.category);
   if (r.currency) meta.append(" · ", el("span", "fx", fmt(r.orig_amount) + " " + r.symbol + " × " + fmt(r.rate)));
   main.append(el("div", "d", r.description), meta);
+  if (r.tags || r.note) main.append(el("div", "m tags", [r.tags.split(" ").filter(Boolean).map(t => "#" + t).join(" "), r.note].filter(Boolean).join(" · ")));
   const plus = r.kind === "income" || r.kind === "saving";
   b.append(ico, main, el("div", "a" + (r.kind === "income" ? " pos" : ""), (plus ? "+" : "−") + money(r.amount)));
   b.onclick = () => openEdit(r);
@@ -135,6 +163,11 @@ function openEdit(r) {
     sh.append(el("div", "hint", "Категория (можно перевести запись в «Доход» или «Копилку»)"));
     sh.append(catChips(cat, c => cat = c, [...S.cats, ...EXTRA]));
     sh.append(field("Дата", date));
+    const tags = input("text", r.tags, {placeholder: "отпуск ремонт", autocapitalize: "off"});
+    const note = input("text", r.note, {maxLength: 200});
+    sh.append(field("Теги (через пробел)", tags), field("Заметка", note));
+    const rep = repeatSelect();
+    sh.append(field("Повторять эту запись", rep));
     const save = el("button", "btn", "Сохранить");
     save.onclick = async () => {
       const a = num(amount.value);
@@ -147,15 +180,20 @@ function openEdit(r) {
       if (desc.value.trim() && desc.value.trim().toLowerCase() !== r.description) body.description = desc.value.trim();
       if (cat !== r.category) body.category = cat;
       if (date.value && date.value !== r.date) body.date = date.value;
-      if (!Object.keys(body).length) return closeSheet();
-      try { await send("PATCH", "/api/records/" + r.id, body); haptic("success"); closeSheet(); toast("Сохранено"); refresh(true); }
+      if (tags.value.trim() !== r.tags) body.tags = tags.value;
+      if (note.value.trim() !== r.note) body.note = note.value;
+      if (!Object.keys(body).length && !rep.value) return closeSheet();
+      try {
+        if (Object.keys(body).length) await send("PATCH", "/api/records/" + r.id, body);
+        if (rep.value) await send("POST", "/api/recurring", {record_id: r.id, period: rep.value});
+        haptic("success"); closeSheet(); toast("Сохранено"); refresh(true); }
       catch (e) { toast("Не получилось сохранить"); }
     };
     const again = el("button", "btn ghost", "🔁 Повторить сегодня");
     again.onclick = async () => {
       try {
         await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency, rate: r.rate,
-          description: r.description, category: r.category, kind: r.kind, date: S.today});
+          description: r.description, category: r.category, kind: r.kind, date: S.today, tags: r.tags, note: r.note});
         closeSheet(); haptic("success"); toast("Запись повторена"); refresh(true);
       } catch (e) { toast("Не получилось повторить"); }
     };
@@ -166,7 +204,7 @@ function openEdit(r) {
         closeSheet(); haptic("success"); refresh(true);
         toast("Удалено", "Отменить", async () => {
           await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
-            rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time}).catch(() => toast("Не удалось вернуть"));
+            rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
           refresh(true);
         });
       } catch (e) { toast("Не получилось удалить"); }
@@ -190,7 +228,7 @@ function openAdd(presetKind) {
 function textMode(box) {
   const t = input("text", "", {placeholder: "кофе 8 · такси 12 и продукты 64", autocomplete: "off", enterKeyHint: "send"});
   box.append(field("Напишите как в чате", t));
-  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «в копилку 100», «куртка 50 usd по курсу 2.7», «в копилку 0.01 btc»"));
+  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «в копилку 100», «куртка 50 usd по курсу 2.7», «в копилку 0.01 btc», «такси 12 #отпуск (из аэропорта)», «каждый месяц 5 числа аренда 1200»"));
   const go = el("button", "btn", "Добавить");
   const submit = async () => {
     const text = t.value.trim(); if (!text) return;
@@ -243,11 +281,15 @@ function formMode(box, presetKind) {
     catBox.hidden = k !== "expense"; desc.placeholder = k === "expense" ? "Например: кофе" : "Необязательно";
   };
   Object.entries(kb).forEach(([k, b]) => b.onclick = () => setKind(k));
+  const tags = input("text", "", {placeholder: "отпуск ремонт", autocapitalize: "off"});
+  const note = input("text", "", {maxLength: 200});
+  const rep = repeatSelect();
   const save = el("button", "btn", "Сохранить");
   save.onclick = async () => {
     const a = num(amount.value);
     if (!(a > 0)) return toast("Введите сумму больше нуля");
-    const body = {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value};
+    const body = {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value, tags: tags.value, note: note.value};
+    if (rep.value) body.repeat = rep.value;
     if (curSel.value !== "GEL") { body.currency = curSel.value; const rv = num(rate.value); if (rv > 0) body.rate = rv; }
     save.disabled = true;
     try {
@@ -255,7 +297,7 @@ function formMode(box, presetKind) {
       haptic("success"); closeSheet(); toast("Добавлено"); refresh(true);
     } catch (e) { toast(e.message === "no_rate" ? "Не нашёл курс, введите его вручную" : "Не получилось добавить"); } finally { save.disabled = false; }
   };
-  box.append(seg, amountField, row, field("Описание (необязательно)", desc), catBox, field("Дата", date), save);
+  box.append(seg, amountField, row, field("Описание (необязательно)", desc), catBox, field("Дата", date), field("Повторять", rep), field("Теги (необязательно)", tags), field("Заметка (необязательно)", note), save);
   setKind(kind);
   setTimeout(() => amount.focus(), 50);
 }
@@ -327,6 +369,17 @@ function renderOverview(s, recent) {
     row.append(donut(s.categories, s.expense), legend); cc.append(row);
   }
   root.append(cc);
+
+  if (s.tags && s.tags.length) {
+    root.append(el("div", "label", "По тегам"));
+    const card = el("div", "card"), box = el("div", "tagchips");
+    for (const t of s.tags) {
+      const b = el("button", "chip", "#" + t.name + " · " + money(t.amount));
+      b.onclick = () => { S.hist.q = "#" + t.name; $("q").value = S.hist.q; S.hist.kind = ""; S.hist.category = ""; setPage("history"); };
+      box.append(b);
+    }
+    card.append(box); root.append(card);
+  }
 
   if (s.series.length && s.series.some(x => x.amount > 0)) {
     root.append(el("div", "label", s.period === "year" || s.period === "all" ? "По месяцам" : "По дням"));
@@ -619,7 +672,12 @@ async function renderMore() {
   lim.onclick = () => setPage("limits");
   const vrow = el("button", "linkrow"); vrow.append(el("span", "", "Показывать суммы в"), el("span", "muted", vsym() + " ›"));
   vrow.onclick = openViewPicker;
-  card.append(r1, r2, vrow, lim); root.append(card);
+  const rec = el("button", "linkrow"); rec.append(el("span", "", "🔁 Повторяющиеся платежи"), el("span", "muted", "›"));
+  rec.onclick = openRecurring;
+  const dg = el("label", "row"), box = input("checkbox", ""); box.checked = st.digest;
+  box.onchange = async () => { try { await send("POST", "/api/settings", {digest: box.checked}); toast(box.checked ? "Итог недели включён" : "Итог недели выключен"); } catch (e) { box.checked = !box.checked; toast("Не получилось сохранить"); } };
+  dg.append(el("span", "", "Итог недели в чат (вс, 20:00)"), box);
+  card.append(r1, r2, vrow, lim, rec, dg); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };

@@ -206,3 +206,21 @@ async def test_crypto_in_piggy_with_holdings(h):
     assert hold["BTC"] == (0.01, 1300.0) and hold["ETH"] == (0.5, 1.25)
     out = await bot.say("/piggy")
     assert "BTC" in out and "вложено 1 300" in out and "ETH" in out
+
+
+async def test_tags_note_and_repeat_commands(h):
+    bot, db = h
+    reply = await bot.say("такси 12 #отпуск (из аэропорта)")
+    assert "#отпуск" in reply and "из аэропорта" in reply
+    row = (await db.last(5, 1))[0]
+    assert (row.description, row.tags, row.note) == ("такси", "отпуск", "из аэропорта")
+    await bot.say("ежемесячно интернет 50")
+    assert len(await db.list_recurring(5)) == 1
+    assert [r.description for r in await db.last(5, 2)] == ["интернет", "такси"]   # due today -> posted
+    assert "интернет" in await bot.say("/repeat")
+    rule = (await db.list_recurring(5))[0]
+    await bot.press(f"rdel:{rule['id']}")
+    assert await db.list_recurring(5) == []
+    assert "#отпуск" in await bot.say("/tags")
+    assert "Итог недели" in await bot.say("/week")
+    assert "выключен" in await bot.say("/digest off")
