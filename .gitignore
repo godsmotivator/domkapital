@@ -1,0 +1,11 @@
+.env
+*.env
+!.env.example
+data/
+*.db
+__pycache__/
+.pytest_cache/
+.venv/
+*.pem
+id_*
+.previous_commit
