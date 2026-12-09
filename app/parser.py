@@ -58,16 +58,21 @@ def parse_simple(text: str) -> list[Expense] | None:
     text = text.strip()
     if not text or text.startswith("/"):
         return None
-    days_ago = 0
+    base_days = 0
     m = _DAY.match(text)
-    if m:
-        days_ago = _DAYS[m.group(1).lower()]
+    if m:  # «вчера кофе 8 и такси 5» — the day applies to the whole phrase
+        base_days = _DAYS[m.group(1).lower()]
         text = text[m.end():]
     result: list[Expense] = []
     for part in _SPLIT.split(text):
         part = part.strip()
         if not part:
             continue
+        days_ago = base_days
+        dm = _DAY.match(part)  # «кофе 8 и вчера такси 5» — a day for a single item
+        if dm:
+            days_ago = _DAYS[dm.group(1).lower()]
+            part = part[dm.end():]
         bp = _BARE_PLUS.match(part)
         if bp:
             result.append(Expense(_to_amount(bp.group("a")), "доход", INCOME, "income", days_ago))

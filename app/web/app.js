@@ -1,0 +1,443 @@
+"use strict";
+
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const initData = tg ? tg.initData : "";
+
+const PERIODS = {day: "День", week: "Неделя", month: "Месяц", year: "Год", all: "Всё"};
+const ICONS = {"Продукты": "🛒", "Кафе и рестораны": "☕", "Транспорт": "🚕", "Жильё": "🏠", "Здоровье": "💊",
+  "Развлечения": "🎬", "Одежда": "👕", "Связь": "📱", "Подарки": "🎁", "Образование": "📚", "Прочее": "🧾", "Доход": "💰"};
+const COLORS = {"Продукты": "#34a853", "Кафе и рестораны": "#f59e0b", "Транспорт": "#3b82f6", "Жильё": "#8b5cf6",
+  "Здоровье": "#ef4444", "Развлечения": "#ec4899", "Одежда": "#14b8a6", "Связь": "#6366f1", "Подарки": "#f97316",
+  "Образование": "#0ea5e9", "Прочее": "#94a3b8", "Доход": "#2fa35a"};
+const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+const S = {
+  page: "overview", period: "month", back: 0, sum: null, cur: "₽", cats: [], today: null,
+  hist: {q: "", kind: "", category: "", items: [], more: false, loading: false},
+};
+
+const $ = id => document.getElementById(id);
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: 2});
+const money = n => fmt(n) + " " + S.cur;
+const color = c => COLORS[c] || "#94a3b8";
+const haptic = t => { try { if (tg && tg.HapticFeedback) t === "tap" ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
+
+function niceDate(iso) {            // 2026-12-09 -> "9 дек"
+  const [, m, d] = iso.split("-").map(Number);
+  return d + " " + MON[m - 1];
+}
+function dayTitle(iso) {
+  if (iso === S.today) return "Сегодня, " + niceDate(iso);
+  if (S.today) {
+    const y = new Date(S.today + "T00:00:00Z"); y.setUTCDate(y.getUTCDate() - 1);
+    if (iso === y.toISOString().slice(0, 10)) return "Вчера, " + niceDate(iso);
+  }
+  return niceDate(iso) + " " + iso.slice(0, 4);
+}
+
+let toastTimer;
+function toast(msg, actionLabel, action) {
+  const t = $("toast"); t.replaceChildren(el("span", "", msg));
+  if (actionLabel) {
+    const b = el("button", "", actionLabel);
+    b.onclick = () => { t.classList.remove("on"); action(); };
+    t.append(b);
+  }
+  t.classList.add("on"); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("on"), actionLabel ? 6000 : 2400);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"X-Init-Data": initData, "Content-Type": "application/json", ...(opts.headers || {})}});
+  let data = {}; try { data = await r.json(); } catch (e) {}
+  if (!r.ok) { const err = new Error(data.error || r.status); err.status = r.status; throw err; }
+  return data;
+}
+const send = (method, path, body) => api(path, {method, body: body ? JSON.stringify(body) : undefined});
+
+function fatal(err) {
+  document.querySelector(".wrap").replaceChildren(el("div", "empty",
+    err.status === 401 ? "Откройте приложение из Telegram через бота @Domkapitalbot" : "Не удалось загрузить данные. Потяните вниз и откройте заново."));
+  $("sheetBg").classList.remove("on");
+}
+
+/* ---------- bottom sheet ---------- */
+function openSheet(build) {
+  const sh = $("sheet"); sh.replaceChildren(el("div", "grab")); build(sh);
+  $("sheetBg").classList.add("on");
+  if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeSheet); }
+}
+function closeSheet() {
+  $("sheetBg").classList.remove("on");
+  if (tg && tg.BackButton) { tg.BackButton.offClick(closeSheet); tg.BackButton.hide(); }
+}
+$("sheetBg").onclick = e => { if (e.target === $("sheetBg")) closeSheet(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+
+function field(label, input, cls) {
+  const l = el("label", "field" + (cls ? " " + cls : "")); l.append(el("span", "", label), input); return l;
+}
+function input(type, value, attrs = {}) {
+  const i = el("input"); i.type = type; i.value = value ?? ""; Object.assign(i, attrs); return i;
+}
+function catChips(selected, onPick, list) {
+  const box = el("div", "cats");
+  for (const c of list || S.cats) {
+    const b = el("button", c === selected ? "on" : ""); b.type = "button";
+    b.append(el("span", "", ICONS[c] || "🧾"), el("span", "", c));
+    b.onclick = () => { box.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); onPick(c); haptic("tap"); };
+    box.append(b);
+  }
+  return box;
+}
+const num = v => parseFloat(String(v).replace(/\s/g, "").replace(",", "."));
+
+/* ---------- records ---------- */
+function recRow(r, withDate) {
+  const b = el("button", "rec");
+  const ico = el("div", "ico", ICONS[r.category] || "🧾"); ico.style.background = color(r.category) + "26";
+  const main = el("div", "main");
+  main.append(el("div", "d", r.description), el("div", "m", (withDate ? niceDate(r.date) : r.time) + " · " + r.category));
+  const inc = r.kind === "income";
+  b.append(ico, main, el("div", "a" + (inc ? " pos" : ""), (inc ? "+" : "−") + money(r.amount)));
+  b.onclick = () => openEdit(r);
+  return b;
+}
+
+function openEdit(r) {
+  openSheet(sh => {
+    sh.append(el("h3", "", r.kind === "income" ? "Доход" : "Расход"));
+    const amount = input("text", r.amount, {inputMode: "decimal"});
+    const desc = input("text", r.description, {maxLength: 100});
+    const date = input("date", r.date);
+    let cat = r.category;
+    sh.append(field("Сумма, " + S.cur, amount, "big"), field("Описание", desc));
+    if (r.kind !== "income") { sh.append(el("div", "hint", "Категория")); sh.append(catChips(cat, c => cat = c)); }
+    sh.append(field("Дата", date));
+    const save = el("button", "btn", "Сохранить");
+    save.onclick = async () => {
+      const a = num(amount.value);
+      if (!(a > 0)) return toast("Введите сумму больше нуля");
+      const body = {};
+      if (a !== r.amount) body.amount = a;
+      if (desc.value.trim() && desc.value.trim().toLowerCase() !== r.description) body.description = desc.value.trim();
+      if (cat !== r.category) body.category = cat;
+      if (date.value && date.value !== r.date) body.date = date.value;
+      if (!Object.keys(body).length) return closeSheet();
+      try { await send("PATCH", "/api/records/" + r.id, body); haptic("success"); closeSheet(); toast("Сохранено"); refresh(true); }
+      catch (e) { toast("Не получилось сохранить"); }
+    };
+    const del = el("button", "btn danger", "Удалить запись");
+    del.onclick = async () => {
+      try {
+        await send("DELETE", "/api/records/" + r.id);
+        closeSheet(); haptic("success"); refresh(true);
+        toast("Удалено", "Отменить", async () => {
+          await send("POST", "/api/records", {amount: r.amount, description: r.description, category: r.category,
+            kind: r.kind, date: r.date, time: r.time}).catch(() => toast("Не удалось вернуть"));
+          refresh(true);
+        });
+      } catch (e) { toast("Не получилось удалить"); }
+    };
+    sh.append(save, del);
+  });
+}
+
+function openAdd() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Новая запись"));
+    const mode = el("div", "seg"); mode.style.marginBottom = "12px";
+    const body = el("div");
+    const tabs = {text: el("button", "on", "Текстом"), form: el("button", "", "Формой")};
+    mode.append(tabs.text, tabs.form);
+    const show = m => { Object.entries(tabs).forEach(([k, b]) => b.classList.toggle("on", k === m)); body.replaceChildren(); (m === "text" ? textMode : formMode)(body); };
+    tabs.text.onclick = () => show("text"); tabs.form.onclick = () => show("form");
+    sh.append(mode, body); show("text");
+  });
+}
+function textMode(box) {
+  const t = input("text", "", {placeholder: "кофе 8 · такси 12 и продукты 64", autocomplete: "off", enterKeyHint: "send"});
+  box.append(field("Напишите как в чате", t));
+  box.append(el("div", "hint", "Примеры: «вчера обед 350», «+50000 зарплата», «купил хлеб за 40 и кино за 500»"));
+  const go = el("button", "btn", "Добавить");
+  const submit = async () => {
+    const text = t.value.trim(); if (!text) return;
+    go.disabled = true;
+    try {
+      const r = await send("POST", "/api/records", {text});
+      haptic("success"); closeSheet(); toast(r.added > 1 ? "Добавлено записей: " + r.added : "Добавлено"); refresh(true);
+    } catch (e) {
+      toast(e.message === "no_amounts" ? "Не нашёл сумму. Пример: кофе 8" : "Не получилось добавить");
+    } finally { go.disabled = false; }
+  };
+  go.onclick = submit; t.onkeydown = e => { if (e.key === "Enter") submit(); };
+  box.append(go); setTimeout(() => t.focus(), 50);
+}
+function formMode(box) {
+  let kind = "expense", cat = "Продукты";
+  const seg = el("div", "seg"); seg.style.marginBottom = "12px";
+  const be = el("button", "on", "Расход"), bi = el("button", "", "Доход"); seg.append(be, bi);
+  const amount = input("text", "", {inputMode: "decimal", placeholder: "0"});
+  const desc = input("text", "", {placeholder: "Например: кофе", maxLength: 100});
+  const date = input("date", S.today || new Date().toISOString().slice(0, 10));
+  const catBox = el("div"); const drawCats = () => { catBox.replaceChildren(el("div", "hint", "Категория"), catChips(cat, c => cat = c)); };
+  drawCats();
+  const setKind = k => { kind = k; be.classList.toggle("on", k === "expense"); bi.classList.toggle("on", k === "income"); catBox.hidden = k === "income"; };
+  be.onclick = () => setKind("expense"); bi.onclick = () => setKind("income");
+  const save = el("button", "btn", "Сохранить");
+  save.onclick = async () => {
+    const a = num(amount.value);
+    if (!(a > 0)) return toast("Введите сумму больше нуля");
+    save.disabled = true;
+    try {
+      await send("POST", "/api/records", {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value});
+      haptic("success"); closeSheet(); toast("Добавлено"); refresh(true);
+    } catch (e) { toast("Не получилось добавить"); } finally { save.disabled = false; }
+  };
+  box.append(seg, field("Сумма, " + S.cur, amount, "big"), field("Описание (необязательно)", desc), catBox, field("Дата", date), save);
+  setTimeout(() => amount.focus(), 50);
+}
+
+/* ---------- overview ---------- */
+function donut(cats, total) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 42 42");
+  let cum = 0;
+  for (const c of cats) {
+    const p = c.share * 100, ring = document.createElementNS(NS, "circle");
+    ring.setAttribute("class", "ring"); ring.setAttribute("cx", 21); ring.setAttribute("cy", 21); ring.setAttribute("r", 15.9155);
+    ring.setAttribute("pathLength", 100); ring.setAttribute("stroke", color(c.name));
+    ring.setAttribute("stroke-dasharray", Math.max(p - (cats.length > 1 ? 0.8 : 0), 0.4) + " " + 100);
+    ring.setAttribute("stroke-dashoffset", -cum); svg.append(ring); cum += p;
+  }
+  const box = el("div", "donut"); box.append(svg);
+  const mid = el("div", "center"); mid.append(el("b", "", fmt(total)), el("span", "", S.cur)); box.append(mid);
+  return box;
+}
+function seriesCaption(period, key) {
+  if (period === "year" || period === "all") { const [y, m] = key.split("-").map(Number); return MON[m - 1] + " " + y; }
+  return niceDate(key);
+}
+
+function renderOverview(s) {
+  const root = $("page-overview"); root.replaceChildren();
+  const hero = el("div", "card hero");
+  hero.append(el("div", "muted", "Расходы"), el("div", "big", "−" + money(s.expense)));
+  const sub = el("div", "sub"); const bal = s.income - s.expense;
+  const inc = el("span", "", "Доходы "); inc.append(Object.assign(el("b", "pos", "+" + fmt(s.income))));
+  const bl = el("span", "", "Баланс "); bl.append(el("b", bal >= 0 ? "pos" : "neg", (bal >= 0 ? "+" : "−") + fmt(Math.abs(bal))));
+  sub.append(inc, bl); hero.append(sub);
+  if (s.prev && s.prev.expense > 0 && s.expense > 0) {
+    const pct = (s.expense - s.prev.expense) / s.prev.expense * 100;
+    const d = el("div", "delta " + (pct > 0 ? "neg" : "pos"),
+      (pct > 0 ? "▲ на " : "▼ на ") + Math.abs(Math.round(pct)) + "% " + (pct > 0 ? "больше" : "меньше") + ", чем в периоде «" + s.prev.label + "»");
+    hero.append(d);
+  } else if (s.prev && s.prev.expense === 0 && s.expense > 0) {
+    hero.append(el("div", "delta muted", "В прошлом периоде расходов не было"));
+  }
+  const chips = el("div", "chips");
+  if (s.avg_per_day) chips.append(el("span", "chip", "≈ " + money(Math.round(s.avg_per_day)) + " в день"));
+  if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
+  if (chips.children.length) hero.append(chips);
+  root.append(hero);
+
+  root.append(el("div", "label", "По категориям"));
+  const cc = el("div", "card");
+  if (!s.categories.length) cc.append(el("div", "empty", "Расходов за этот период нет. Нажмите «+», чтобы добавить."));
+  else {
+    const row = el("div", "donut-row"), legend = el("div", "legend");
+    for (const c of s.categories) {
+      const l = el("button", "leg"), dot = el("span", "dot"); dot.style.background = color(c.name);
+      l.append(dot, el("span", "n", c.name), el("span", "v", Math.round(c.share * 100) + "% · " + fmt(c.amount)));
+      l.onclick = () => { S.hist.category = c.name; S.hist.kind = "expense"; setPage("history"); };
+      legend.append(l);
+    }
+    row.append(donut(s.categories, s.expense), legend); cc.append(row);
+  }
+  root.append(cc);
+
+  if (s.series.length && s.series.some(x => x.amount > 0)) {
+    root.append(el("div", "label", s.period === "year" || s.period === "all" ? "По месяцам" : "По дням"));
+    const card = el("div", "card"), cap = el("div", "barcap", "Нажмите на столбец");
+    const bars = el("div", "bars"), labels = el("div", "barlabels");
+    const max = Math.max(...s.series.map(x => x.amount));
+    s.series.forEach((x, i) => {
+      const b = el("button", "bar" + (x.amount > 0 ? " has" : "")), fill = el("i");
+      fill.style.height = Math.max(Math.sqrt(x.amount / max) * 100, 2) + "%"; b.append(fill);
+      b.onclick = () => { bars.querySelectorAll(".bar").forEach(z => z.classList.remove("sel")); b.classList.add("sel");
+        cap.textContent = seriesCaption(s.period, x.key) + ": " + money(x.amount); haptic("tap"); };
+      bars.append(b);
+      const showLabel = s.period !== "month" || i % 5 === 0 || i === s.series.length - 1;
+      labels.append(el("span", "", showLabel ? x.label : ""));
+    });
+    card.append(cap, bars, labels); root.append(card);
+  }
+
+  if (s.top.length) {
+    root.append(el("div", "label", "Самые крупные расходы"));
+    const card = el("div", "card flush"); s.top.forEach(r => card.append(recRow(r, true))); root.append(card);
+  }
+}
+
+/* ---------- history ---------- */
+function renderFilters() {
+  const f = $("filters"); f.replaceChildren();
+  for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"]]) {
+    const b = el("button", S.hist.kind === k ? "on" : "", v);
+    b.onclick = () => { S.hist.kind = k; if (k === "income") S.hist.category = ""; renderFilters(); loadHistory(true); };
+    f.append(b);
+  }
+  const sel = el("select"); sel.append(new Option("Все категории", ""));
+  for (const c of [...S.cats, "Доход"]) sel.append(new Option(c, c));
+  sel.value = S.hist.category; sel.onchange = () => { S.hist.category = sel.value; loadHistory(true); };
+  f.append(sel);
+}
+
+async function loadHistory(reset) {
+  const h = S.hist; if (h.loading) return; h.loading = true;
+  if (reset) { h.items = []; }
+  const p = new URLSearchParams({period: S.period, back: S.back, limit: 30, skip: h.items.length});
+  if (h.q) p.set("q", h.q); if (h.kind) p.set("kind", h.kind); if (h.category) p.set("category", h.category);
+  try {
+    const r = await api("/api/records?" + p);
+    S.today = r.today || S.today; h.items = h.items.concat(r.records); h.more = r.has_more;
+    renderHistory();
+  } catch (e) { if (e.status === 401) fatal(e); else toast("Не удалось загрузить записи"); }
+  finally { h.loading = false; }
+}
+
+function renderHistory() {
+  const box = $("hist"); box.replaceChildren(); const h = S.hist;
+  if (!h.items.length) { box.append(el("div", "empty", h.q || h.kind || h.category ? "Ничего не найдено" : "Записей за этот период нет")); return; }
+  let day = null, card = null, sum = 0, sumEl = null;
+  for (const r of h.items) {
+    if (r.date !== day) {
+      day = r.date; sum = 0;
+      const head = el("div", "day"); sumEl = el("span", "", ""); head.append(el("span", "", dayTitle(day)), sumEl);
+      card = el("div", "card flush"); box.append(head, card);
+    }
+    if (r.kind === "expense") { sum += r.amount; sumEl.textContent = "расходы " + money(sum); }
+    card.append(recRow(r, false));
+  }
+  if (h.more) { const m = el("button", "more", "Показать ещё"); m.onclick = () => loadHistory(false); box.append(m); }
+}
+
+let qTimer;
+$("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
+
+/* ---------- limits ---------- */
+function renderLimits(s) {
+  const root = $("page-limits"); root.replaceChildren();
+  root.append(el("div", "label", "Лимиты на месяц"));
+  const card = el("div", "card flush");
+  if (!s.budgets.length) card.append(el("div", "empty", "Лимитов пока нет. Задайте лимит на категорию, и я предупрежу, когда он будет близко."));
+  for (const b of s.budgets) {
+    const ratio = b.spent / b.limit, row = el("button", "lim"), top = el("div", "top2");
+    top.append(el("span", "", (ICONS[b.category] || "") + " " + b.category), el("span", "", fmt(b.spent) + " из " + money(b.limit)));
+    const tr = el("div", "track"), f = el("div", "fill" + (ratio >= 1 ? " over" : ratio >= .8 ? " warn" : ""));
+    f.style.width = Math.min(100, ratio * 100) + "%"; tr.append(f);
+    const left = b.limit - b.spent;
+    row.append(top, tr, el("div", "note", left >= 0 ? "Осталось " + money(left) : "Превышено на " + money(-left)));
+    row.onclick = () => openLimit(b.category, b.limit); card.append(row);
+  }
+  root.append(card);
+  const free = s.all_categories.filter(c => !s.budgets.some(b => b.category === c));
+  if (free.length) {
+    const add = el("button", "btn ghost", "+ Добавить лимит"); add.style.marginTop = "12px";
+    add.onclick = () => openLimit(null, "", free); root.append(add);
+  }
+  root.append(el("div", "hint", "Лимиты считаются за календарный месяц. Бот предупредит в чате на 80% и при превышении."));
+}
+function openLimit(category, current, freeCats) {
+  openSheet(sh => {
+    sh.append(el("h3", "", category ? "Лимит: " + category : "Новый лимит"));
+    let cat = category || freeCats[0];
+    if (!category) sh.append(el("div", "hint", "Категория"), catChips(cat, c => cat = c, freeCats));
+    const amount = input("text", current, {inputMode: "decimal", placeholder: "Например: 20000"});
+    sh.append(field("Лимит на месяц, " + S.cur, amount, "big"));
+    const save = el("button", "btn", "Сохранить");
+    save.onclick = async () => {
+      const a = num(amount.value); if (!(a > 0)) return toast("Введите сумму больше нуля");
+      try { await send("PUT", "/api/budgets", {category: cat, limit: a}); haptic("success"); closeSheet(); toast("Лимит сохранён"); refresh(true); }
+      catch (e) { toast("Не получилось сохранить"); }
+    };
+    sh.append(save);
+    if (category) {
+      const del = el("button", "btn danger", "Убрать лимит");
+      del.onclick = async () => { await send("PUT", "/api/budgets", {category, limit: 0}).catch(() => {}); closeSheet(); toast("Лимит убран"); refresh(true); };
+      sh.append(del);
+    }
+  });
+}
+
+/* ---------- more ---------- */
+async function renderMore() {
+  const root = $("page-more"); root.replaceChildren(el("div", "skeleton"));
+  let st; try { st = await api("/api/settings"); } catch (e) { return fatal(e); }
+  root.replaceChildren(el("div", "label", "Настройки"));
+  const card = el("div", "card flush");
+  const tz = el("select"); st.timezones.forEach(z => tz.append(new Option(z.replace("_", " "), z))); tz.value = st.timezone;
+  tz.onchange = async () => { try { await send("POST", "/api/settings", {timezone: tz.value}); toast("Часовой пояс сохранён"); refresh(true); } catch (e) { toast("Не получилось сохранить"); } };
+  const r1 = el("div", "row"); r1.append(el("span", "", "Часовой пояс"), tz);
+  const r2 = el("div", "row"); r2.append(el("span", "", "Валюта"), el("span", "muted", st.currency));
+  card.append(r1, r2); root.append(card);
+  root.append(el("div", "label", "Данные"));
+  const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
+  exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
+  root.append(exp);
+  if (tg) { const c = el("button", "btn ghost", "Закрыть приложение"); c.onclick = () => tg.close(); root.append(c); }
+  root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере. Через чат можно писать «кофе 8» или отправлять голосовые."));
+}
+
+/* ---------- navigation & loading ---------- */
+function renderHeader() {
+  const seg = $("periods"); seg.replaceChildren();
+  for (const [k, v] of Object.entries(PERIODS)) {
+    const b = el("button", k === S.period ? "on" : "", v);
+    b.onclick = () => { if (S.period === k) return; S.period = k; S.back = 0; haptic("tap"); refresh(); };
+    seg.append(b);
+  }
+  $("pnav").hidden = S.period === "all";
+  $("next").disabled = S.back === 0;
+  if (S.sum) $("pname").textContent = S.sum.label;
+}
+$("prev").onclick = () => { S.back += 1; haptic("tap"); refresh(); };
+$("next").onclick = () => { if (S.back > 0) { S.back -= 1; haptic("tap"); refresh(); } };
+
+function setPage(p) {
+  S.page = p;
+  for (const id of ["overview", "history", "limits", "more"]) $("page-" + id).hidden = id !== p;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.page === p));
+  $("top").hidden = !(p === "overview" || p === "history");
+  window.scrollTo(0, 0); refresh();
+}
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => { haptic("tap"); setPage(t.dataset.page); });
+$("fab").onclick = () => { haptic("tap"); openAdd(); };
+
+async function loadSummary() {
+  try {
+    const s = await api("/api/summary?period=" + S.period + "&back=" + S.back);
+    S.sum = s; S.cur = s.currency; S.cats = s.all_categories; S.today = s.today;
+    renderHeader();
+    if (S.page === "overview") renderOverview(s);
+    if (S.page === "limits") renderLimits(s);
+  } catch (e) { fatal(e); }
+}
+
+function refresh(afterChange) {
+  renderHeader();
+  if (S.page === "more") return renderMore();
+  const jobs = [loadSummary()];
+  if (S.page === "history") { renderFilters(); jobs.push(loadHistory(true)); }
+  return Promise.all(jobs);
+}
+
+renderHeader();
+refresh();

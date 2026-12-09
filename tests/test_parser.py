@@ -63,3 +63,12 @@ def test_day_prefix():
 def test_mixed_income_and_expense():
     r = parse_simple("кофе 8 и +100 кэшбэк")
     assert [e.kind for e in r] == ["expense", "income"]
+
+
+def test_day_word_per_item_and_for_whole_phrase():
+    r = parse_simple("продукты 1500 и вчера кофе 200")
+    assert [(e.description, e.days_ago) for e in r] == [("продукты", 0), ("кофе", 1)]
+    r = parse_simple("вчера кофе 8 и такси 5")
+    assert [e.days_ago for e in r] == [1, 1]
+    r = parse_simple("вчера кофе 8 и позавчера такси 5")
+    assert [e.days_ago for e in r] == [1, 2]

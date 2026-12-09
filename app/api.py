@@ -1,4 +1,4 @@
-"""HTTP API + static page for the Telegram Mini App.
+"""HTTP API + static files for the Telegram Mini App.
 
 Every /api request must carry Telegram's signed `initData` (header X-Init-Data);
 it is verified with the bot token, so only real Telegram users can call it, and
@@ -6,27 +6,36 @@ only those in ALLOWED_USERS if that list is set.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import hmac
 import json
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from collections import defaultdict
+from datetime import date as date_cls, datetime, time as time_cls, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from .categories import ALL_CATEGORIES
+from .categories import ALL_CATEGORIES, INCOME
 from .config import Settings
-from .db import Database
+from .db import Database, Row
 from .llm import LLMClient
 from .parser import parse_simple
-from .periods import PERIODS, period_range
+from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
+VALID_CATEGORIES = {*ALL_CATEGORIES, INCOME}
+WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+COMMON_TZ = ["Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Omsk",
+             "Asia/Novosibirsk", "Asia/Krasnoyarsk", "Asia/Irkutsk", "Asia/Yakutsk", "Asia/Vladivostok",
+             "Europe/Kyiv", "Europe/Minsk", "Asia/Almaty", "Asia/Tashkent", "Asia/Tbilisi", "Asia/Yerevan",
+             "Asia/Baku", "Asia/Dubai", "Europe/Istanbul", "Europe/Berlin", "Europe/London", "UTC"]
 
 
 def validate_init_data(init_data: str, bot_token: str, max_age: int = 86400,
@@ -52,7 +61,36 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int = 86400,
         return None
 
 
-def make_app(settings: Settings, db: Database, llm: LLMClient | None) -> web.Application:
+def build_series(period: str, rows: list[tuple[str, float]], since: str, until: str, tz) -> list[dict]:
+    """Expense totals per day (week/month) or per month (year/all) for the bar chart."""
+    local = [(datetime.fromisoformat(c).astimezone(tz), a) for c, a in rows]
+    if period in ("week", "month"):
+        sums: dict[date_cls, float] = defaultdict(float)
+        for dt, a in local:
+            sums[dt.date()] += a
+        day = datetime.fromisoformat(since).astimezone(tz).date()
+        end = datetime.fromisoformat(until).astimezone(tz).date()
+        out = []
+        while day < end:
+            out.append({"key": day.isoformat(), "amount": sums.get(day, 0.0),
+                        "label": WEEKDAYS[day.weekday()] if period == "week" else str(day.day)})
+            day += timedelta(days=1)
+        return out
+    if period in ("year", "all"):
+        sums_m: dict[tuple[int, int], float] = defaultdict(float)
+        for dt, a in local:
+            sums_m[(dt.year, dt.month)] += a
+        if period == "year":
+            year = datetime.fromisoformat(since).astimezone(tz).year
+            keys = [(year, m) for m in range(1, 13)]
+        else:
+            keys = sorted(sums_m)
+        return [{"key": f"{y}-{m:02d}", "amount": sums_m.get((y, m), 0.0), "label": MONTHS_GEN[m - 1]}
+                for y, m in keys]
+    return []
+
+
+def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None) -> web.Application:
     @web.middleware
     async def auth(request: web.Request, handler):
         if request.path.startswith("/api/"):
@@ -60,77 +98,161 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None) -> web.App
             if not user or (settings.allowed_users and user["id"] not in settings.allowed_users):
                 return web.json_response({"error": "unauthorized"}, status=401)
             request["uid"] = user["id"]
-        return await handler(request)
+        resp = await handler(request)
+        if not request.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     routes = web.RouteTableDef()
 
     @routes.get("/")
     async def index(request: web.Request):
-        return web.FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return web.FileResponse(WEB_DIR / "index.html")
 
     @routes.get("/healthz")
     async def health(request: web.Request):
         return web.json_response({"ok": True})
 
-    def rec_json(r, tz) -> dict:
+    def rec_json(r: Row, tz) -> dict:
+        local = datetime.fromisoformat(r.created_at).astimezone(tz)
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
-                "kind": r.kind, "when": datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")}
+                "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M")}
 
+    def int_param(request: web.Request, name: str, default: int, lo: int, hi: int) -> int:
+        try:
+            return max(lo, min(hi, int(request.query.get(name, default))))
+        except ValueError:
+            return default
+
+    async def when_from(uid: int, date_s, time_s, keep: datetime | None = None) -> datetime | None:
+        """Build a UTC datetime from a local date (+ optional time) in the user's timezone."""
+        tz = await user_tz(db, settings.timezone, uid)
+        now_local = datetime.now(timezone.utc).astimezone(tz)
+        if not date_s:
+            return keep or now_local.astimezone(timezone.utc)
+        try:
+            d = date_cls.fromisoformat(str(date_s))
+            if time_s:
+                t = time_cls.fromisoformat(str(time_s))
+            elif keep:
+                t = keep.astimezone(tz).time().replace(second=0, microsecond=0)
+            elif d == now_local.date():
+                t = now_local.time().replace(second=0, microsecond=0)
+            else:
+                t = time_cls(12, 0)
+        except ValueError:
+            return None
+        if d > now_local.date() + timedelta(days=1):
+            return None
+        return datetime.combine(d, t, tzinfo=tz).astimezone(timezone.utc)
+
+    # ---- overview -------------------------------------------------------------
     @routes.get("/api/summary")
     async def summary(request: web.Request):
         uid = request["uid"]
         period = request.query.get("period", "month")
-        if period not in PERIODS:
+        if period not in APP_PERIODS:
             period = "month"
+        offset = -int_param(request, "back", 0, 0, 1200)
         tz = await user_tz(db, settings.timezone, uid)
         now = datetime.now(timezone.utc)
-        since, until, label = period_range(period, now, tz)
+        since, until, label = period_range(period, now, tz, offset)
         rows = await db.stats(uid, since, until, "expense")
         totals = await db.totals(uid, since, until)
-        expense = totals.get("expense", 0.0)
-        msince, _, _ = period_range("month", now, tz)
+        expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
+
+        prev = None
+        if period != "all":
+            ps, pu, plabel = period_range(period, now, tz, offset - 1)
+            pt = await db.totals(uid, ps, pu)
+            prev = {"label": plabel, "expense": pt.get("expense", 0.0), "income": pt.get("income", 0.0)}
+
+        days = avg = forecast = None
+        if period in ("week", "month", "year"):
+            start_l = datetime.fromisoformat(since).astimezone(tz)
+            end_l = datetime.fromisoformat(until).astimezone(tz)
+            days = max(1, ((min(now.astimezone(tz), end_l) - start_l).days) + 1)
+            avg = expense / days
+            if period == "month" and offset == 0 and days >= 3:
+                forecast = expense / days * calendar.monthrange(start_l.year, start_l.month)[1]
+
+        series = build_series(period, await db.rows_in_range(uid, since, until), since, until, tz)
+        msince, muntil, _ = period_range("month", now, tz, 0)
         budgets = [{"category": c, "limit": lim, "spent": await db.spent_in_category(uid, c, msince)}
                    for c, lim in (await db.get_budgets(uid)).items()]
         return web.json_response({
-            "currency": settings.currency, "period": period, "label": label,
-            "periods": PERIODS, "income": totals.get("income", 0.0), "expense": expense,
+            "currency": settings.currency, "period": period, "back": -offset, "label": label,
+            "today": now.astimezone(tz).strftime("%Y-%m-%d"),
+            "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
+            "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
-            "budgets": budgets, "all_categories": ALL_CATEGORIES,
+            "top": [rec_json(r, tz) for r in await db.top(uid, since, until, 5)],
+            "budgets": budgets, "all_categories": ALL_CATEGORIES, "income_category": INCOME,
         })
 
+    # ---- history --------------------------------------------------------------
     @routes.get("/api/records")
     async def records(request: web.Request):
         uid = request["uid"]
         tz = await user_tz(db, settings.timezone, uid)
-        try:
-            limit = max(1, min(200, int(request.query.get("limit", "50"))))
-        except ValueError:
-            limit = 50
-        return web.json_response({"records": [rec_json(r, tz) for r in await db.last(uid, limit)]})
+        kind = request.query.get("kind")
+        category = request.query.get("category")
+        period = request.query.get("period", "all")
+        since, until = "0001-01-01", "9999-12-31"
+        if period in APP_PERIODS and period != "all":
+            since, until, _ = period_range(period, datetime.now(timezone.utc), tz,
+                                           -int_param(request, "back", 0, 0, 1200))
+        limit = int_param(request, "limit", 30, 1, 100)
+        rows = await db.search(
+            uid, q=request.query.get("q", "").strip()[:100], kind=kind if kind in ("expense", "income") else None,
+            category=category if category in VALID_CATEGORIES else None, since=since, until=until,
+            limit=limit + 1, offset=int_param(request, "skip", 0, 0, 100000))
+        return web.json_response({"records": [rec_json(r, tz) for r in rows[:limit]], "has_more": len(rows) > limit,
+                                  "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d")})
 
     @routes.post("/api/records")
     async def add(request: web.Request):
         uid = request["uid"]
         try:
-            text = str((await request.json()).get("text", "")).strip()
+            body = await request.json()
         except ValueError:
-            text = ""
-        if not text or len(text) > 500:
-            return web.json_response({"error": "empty"}, status=400)
-        items = parse_simple(text)
-        if items is None and llm:
-            try:
-                items = await llm.parse_expenses(text)
-            except Exception as e:
-                log.warning("LLM parse failed (api): %s", e)
-                return web.json_response({"error": "parse_failed"}, status=422)
-        if not items:
-            return web.json_response({"error": "no_amounts"}, status=422)
-        now = datetime.now(timezone.utc)
-        for e in items:
-            await db.add(uid, e.amount, e.description, e.category, now - timedelta(days=e.days_ago), e.kind)
-        return web.json_response({"added": len(items)})
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        text = str(body.get("text", "")).strip()
+        if text:  # quick text entry, same as in the chat
+            if len(text) > 500:
+                return web.json_response({"error": "too_long"}, status=400)
+            items = parse_simple(text)
+            if items is None and llm:
+                try:
+                    items = await llm.parse_expenses(text)
+                except Exception as e:
+                    log.warning("LLM parse failed (api): %s", e)
+                    return web.json_response({"error": "parse_failed"}, status=422)
+            if not items:
+                return web.json_response({"error": "no_amounts"}, status=422)
+            now = datetime.now(timezone.utc)
+            for e in items:
+                await db.add(uid, e.amount, e.description, e.category, now - timedelta(days=e.days_ago), e.kind)
+            return web.json_response({"added": len(items)})
+        # structured entry from the form
+        try:
+            amount = round(float(body.get("amount")), 2)
+        except (TypeError, ValueError):
+            amount = 0
+        kind = "income" if body.get("kind") == "income" else "expense"
+        description = str(body.get("description") or "").strip()[:100].lower()
+        category = INCOME if kind == "income" else body.get("category")
+        if not (0 < amount < 1e12) or category not in VALID_CATEGORIES:
+            return web.json_response({"error": "bad_request"}, status=400)
+        when = await when_from(uid, body.get("date"), body.get("time"))
+        if when is None:
+            return web.json_response({"error": "bad_date"}, status=400)
+        await db.add(uid, amount, description or ("доход" if kind == "income" else category.lower()),
+                     category, when, kind)
+        return web.json_response({"added": 1})
 
     @routes.delete("/api/records/{rid}")
     async def delete(request: web.Request):
@@ -143,16 +265,87 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None) -> web.App
 
     @routes.patch("/api/records/{rid}")
     async def patch(request: web.Request):
+        uid = request["uid"]
         try:
             rid = int(request.match_info["rid"])
-            category = (await request.json()).get("category")
-        except (ValueError, AttributeError):
+            body = await request.json()
+            assert isinstance(body, dict)
+        except (ValueError, AssertionError):
             return web.json_response({"error": "bad_request"}, status=400)
-        if category not in ALL_CATEGORIES:
-            return web.json_response({"error": "bad_category"}, status=400)
-        ok = await db.set_category(request["uid"], rid, category)
-        return web.json_response({"ok": ok}, status=200 if ok else 404)
+        row = await db.get(uid, rid)
+        if row is None:
+            return web.json_response({"error": "not_found"}, status=404)
+        fields: dict = {}
+        if "category" in body:
+            cat = body["category"]
+            if cat not in VALID_CATEGORIES or (row.kind == "income") != (cat == INCOME):
+                return web.json_response({"error": "bad_category"}, status=400)
+            fields["category"] = cat
+        if "amount" in body:
+            try:
+                amount = round(float(body["amount"]), 2)
+            except (TypeError, ValueError):
+                amount = 0
+            if not (0 < amount < 1e12):
+                return web.json_response({"error": "bad_amount"}, status=400)
+            fields["amount"] = amount
+        if "description" in body:
+            desc = str(body["description"]).strip()[:100].lower()
+            if not desc:
+                return web.json_response({"error": "bad_description"}, status=400)
+            fields["description"] = desc
+        if body.get("date"):
+            keep = datetime.fromisoformat(row.created_at)
+            when = await when_from(uid, body["date"], body.get("time"), keep=keep)
+            if when is None:
+                return web.json_response({"error": "bad_date"}, status=400)
+            fields["created_at"] = when.astimezone(timezone.utc).isoformat(timespec="seconds")
+        if not fields:
+            return web.json_response({"error": "nothing_to_change"}, status=400)
+        await db.update_record(uid, rid, **fields)
+        return web.json_response({"ok": True})
+
+    # ---- budgets, settings, export ----------------------------------------------
+    @routes.put("/api/budgets")
+    async def put_budget(request: web.Request):
+        try:
+            body = await request.json()
+            category, limit = body["category"], float(body["limit"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if category not in ALL_CATEGORIES or not (0 <= limit < 1e12):
+            return web.json_response({"error": "bad_request"}, status=400)
+        await db.set_budget(request["uid"], category, round(limit, 2))
+        return web.json_response({"ok": True})
+
+    @routes.get("/api/settings")
+    async def get_settings(request: web.Request):
+        tz = await user_tz(db, settings.timezone, request["uid"])
+        zones = COMMON_TZ if tz.key in COMMON_TZ else [tz.key, *COMMON_TZ]
+        return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency})
+
+    @routes.post("/api/settings")
+    async def post_settings(request: web.Request):
+        try:
+            name = str((await request.json()).get("timezone", ""))
+            ZoneInfo(name)
+        except (ValueError, ZoneInfoNotFoundError, AttributeError):
+            return web.json_response({"error": "bad_timezone"}, status=400)
+        await db.set_tz(request["uid"], name)
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/export")
+    async def export(request: web.Request):
+        if bot is None:
+            return web.json_response({"error": "unavailable"}, status=503)
+        uid = request["uid"]
+        from aiogram.types import BufferedInputFile
+        data = await db.export_csv(uid, await user_tz(db, settings.timezone, uid))
+        await bot.send_document(uid, BufferedInputFile(data, filename="domkapital.csv"),
+                                caption="Выгрузка записей (откройте в Excel)")
+        return web.json_response({"sent": True})
 
     app = web.Application(middlewares=[auth])
     app.add_routes(routes)
+    app.router.add_static("/static/", WEB_DIR)
     return app

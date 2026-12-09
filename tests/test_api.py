@@ -86,3 +86,98 @@ async def test_cannot_touch_other_users_records(client):
     assert (await c.delete(f"/api/records/{other}", headers=H())).status == 404
     assert (await c.patch(f"/api/records/{other}", headers=H(), json={"category": "Прочее"})).status == 404
     assert await db.get(42, other) is not None
+
+
+async def seed(db):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    await db.add(5, 500, "обед", "Кафе и рестораны", now)
+    await db.add(5, 64, "продукты", "Продукты", now - timedelta(days=1))
+    await db.add(5, 12, "такси", "Транспорт", now - timedelta(days=2))
+    await db.add(5, 50000, "зарплата", "Доход", now, "income")
+    # a record from ~40 days ago, i.e. in an earlier period
+    await db.add(5, 1000, "аренда", "Жильё", now - timedelta(days=40))
+
+
+async def test_summary_extras(client):
+    c, db = client
+    await seed(db)
+    s = await (await c.get("/api/summary?period=month", headers=H())).json()
+    assert s["income"] == 50000 and s["expense"] >= 500 and s["prev"] is not None
+    assert len(s["series"]) >= 28 and s["top"][0]["description"] in ("обед", "аренда")
+    assert s["avg_per_day"] > 0 and "income_category" in s
+    y = await (await c.get("/api/summary?period=year", headers=H())).json()
+    assert len(y["series"]) == 12
+    a = await (await c.get("/api/summary?period=all", headers=H())).json()
+    assert a["prev"] is None and a["expense"] == 500 + 64 + 12 + 1000
+    d = await (await c.get("/api/summary?period=day", headers=H())).json()
+    assert d["series"] == [] and d["expense"] == 500
+    back = await (await c.get("/api/summary?period=month&back=1", headers=H())).json()
+    assert back["back"] == 1 and back["label"] != s["label"]
+
+
+async def test_history_filters_and_paging(client):
+    c, db = client
+    await seed(db)
+    allr = await (await c.get("/api/records?limit=100", headers=H())).json()
+    assert len(allr["records"]) == 5 and allr["has_more"] is False
+    inc = await (await c.get("/api/records?kind=income", headers=H())).json()
+    assert [r["description"] for r in inc["records"]] == ["зарплата"]
+    q = await (await c.get("/api/records?q=ПРОД", headers=H())).json()  # case-insensitive
+    assert [r["description"] for r in q["records"]] == ["продукты"]
+    cat = await (await c.get("/api/records?category=Транспорт", headers=H())).json()
+    assert len(cat["records"]) == 1
+    page = await (await c.get("/api/records?limit=2", headers=H())).json()
+    assert len(page["records"]) == 2 and page["has_more"] is True
+    page2 = await (await c.get("/api/records?limit=2&skip=4", headers=H())).json()
+    assert len(page2["records"]) == 1 and page2["has_more"] is False
+    # LIKE wildcards in the search box must be literal
+    assert (await (await c.get("/api/records?q=%25", headers=H())).json())["records"] == []
+
+
+async def test_structured_add_and_edit(client):
+    c, db = client
+    r = await c.post("/api/records", headers=H(), json={
+        "amount": 250.5, "description": "Кино", "category": "Развлечения", "kind": "expense", "date": "2026-11-15"})
+    assert r.status == 200
+    rec = (await db.last(5, 1))[0]
+    assert (rec.amount, rec.description, rec.category) == (250.5, "кино", "Развлечения")
+    assert rec.created_at.startswith("2026-11-15T08:00")  # 12:00 in UTC+4
+    assert (await c.post("/api/records", headers=H(), json={"amount": -5, "category": "Прочее"})).status == 400
+    assert (await c.post("/api/records", headers=H(), json={"amount": 5, "category": "Нет"})).status == 400
+    assert (await c.post("/api/records", headers=H(),
+                         json={"amount": 5, "category": "Прочее", "date": "2999-01-01"})).status == 400
+    inc = await c.post("/api/records", headers=H(), json={"amount": 100, "kind": "income", "category": "Прочее"})
+    assert inc.status == 200 and (await db.last(5, 1))[0].category == "Доход"
+
+    p = await c.patch(f"/api/records/{rec.id}", headers=H(),
+                      json={"amount": 300, "description": "Театр", "category": "Развлечения", "date": "2026-11-16"})
+    assert p.status == 200
+    new = await db.get(5, rec.id)
+    assert (new.amount, new.description) == (300.0, "театр") and new.created_at.startswith("2026-11-16T08:00")
+    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"amount": 0})).status == 400
+    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={})).status == 400
+    assert (await c.patch(f"/api/records/{rec.id}", headers=H(), json={"category": "Доход"})).status == 400
+
+
+async def test_budgets_settings_export(client):
+    c, db = client
+    assert (await c.put("/api/budgets", headers=H(), json={"category": "Продукты", "limit": 500})).status == 200
+    s = await (await c.get("/api/summary", headers=H())).json()
+    assert s["budgets"] == [{"category": "Продукты", "limit": 500.0, "spent": 0.0}]
+    assert (await c.put("/api/budgets", headers=H(), json={"category": "Продукты", "limit": 0})).status == 200
+    assert (await db.get_budgets(5)) == {}
+    assert (await c.put("/api/budgets", headers=H(), json={"category": "Нет", "limit": 5})).status == 400
+
+    st = await (await c.get("/api/settings", headers=H())).json()
+    assert st["timezone"] == "Etc/GMT-4" and "Europe/Moscow" in st["timezones"]
+    assert (await c.post("/api/settings", headers=H(), json={"timezone": "Europe/Moscow"})).status == 200
+    assert (await db.get_tz(5)) == "Europe/Moscow"
+    assert (await c.post("/api/settings", headers=H(), json={"timezone": "Mars/Base"})).status == 400
+    assert (await c.post("/api/export", headers=H())).status == 503  # no bot in this test app
+
+
+async def test_static_files(client):
+    c, _ = client
+    for path in ("/static/app.js", "/static/style.css"):
+        assert (await c.get(path)).status == 200, path

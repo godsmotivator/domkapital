@@ -158,6 +158,49 @@ class Database:
             "SELECT category, limit_amount FROM budgets WHERE user_id=? ORDER BY category", (user_id,))
         return {c: float(a) for c, a in await cur.fetchall()}
 
+    # --- Mini App queries ------------------------------------------------------
+    async def search(self, user_id: int, *, q: str = "", kind: str | None = None, category: str | None = None,
+                     since: str = "0001-01-01", until: str = "9999-12-31", limit: int = 30,
+                     offset: int = 0) -> list[Row]:
+        sql = [f"SELECT {_COLS} FROM expenses WHERE user_id=? AND created_at>=? AND created_at<?"]
+        args: list = [user_id, since, until]
+        if kind:
+            sql.append("AND kind=?"); args.append(kind)
+        if category:
+            sql.append("AND category=?"); args.append(category)
+        if q:
+            esc = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            sql.append("AND (description LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')")
+            args += [f"%{esc}%", f"%{esc}%"]
+        sql.append("ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+        args += [limit, offset]
+        cur = await self.conn.execute(" ".join(sql), args)
+        return [Row(*r) for r in await cur.fetchall()]
+
+    async def rows_in_range(self, user_id: int, since: str, until: str, kind: str = "expense") -> list[tuple[str, float]]:
+        cur = await self.conn.execute(
+            "SELECT created_at, amount FROM expenses WHERE user_id=? AND kind=? AND created_at>=? AND created_at<? "
+            "ORDER BY created_at", (user_id, kind, since, until))
+        return [(c, float(a)) for c, a in await cur.fetchall()]
+
+    async def top(self, user_id: int, since: str, until: str, limit: int = 5) -> list[Row]:
+        cur = await self.conn.execute(
+            f"SELECT {_COLS} FROM expenses WHERE user_id=? AND kind='expense' AND created_at>=? AND created_at<? "
+            "ORDER BY amount DESC LIMIT ?", (user_id, since, until, limit))
+        return [Row(*r) for r in await cur.fetchall()]
+
+    async def update_record(self, user_id: int, rec_id: int, *, amount: float | None = None,
+                            description: str | None = None, category: str | None = None,
+                            created_at: str | None = None) -> bool:
+        fields = {"amount": amount, "description": description, "category": category, "created_at": created_at}
+        sets = [f"{k}=?" for k, v in fields.items() if v is not None]
+        if not sets:
+            return False
+        args = [v for v in fields.values() if v is not None] + [rec_id, user_id]
+        cur = await self.conn.execute(f"UPDATE expenses SET {', '.join(sets)} WHERE id=? AND user_id=?", args)
+        await self.conn.commit()
+        return cur.rowcount > 0
+
     # --- export --------------------------------------------------------------
     async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc) -> bytes:
         cur = await self.conn.execute(

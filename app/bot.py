@@ -342,7 +342,7 @@ async def run() -> None:
     dp.include_router(build_router(settings, db, llm))
     runner = None
     if settings.webapp_url:
-        runner = web.AppRunner(make_app(settings, db, llm))
+        runner = web.AppRunner(make_app(settings, db, llm, bot))
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", settings.web_port).start()
         log.info("Mini App API on 127.0.0.1:%s, public URL %s", settings.web_port, settings.webapp_url)
