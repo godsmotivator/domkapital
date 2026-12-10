@@ -220,8 +220,8 @@ class Database:
         r = await cur.fetchone()
         return Row(*r) if r else None
 
-    async def last(self, user_id: int, limit: int = 10, piggy: bool = True) -> list[Row]:
-        only = "AND kind<>'opening' " if piggy else "AND kind NOT IN ('saving','unsave','opening') "
+    async def last(self, user_id: int, limit: int = 10) -> list[Row]:
+        only = "AND kind<>'opening' "
         cur = await self.conn.execute(
             f"SELECT {_COLS} FROM expenses WHERE user_id=? {only}ORDER BY id DESC LIMIT ?", (user_id, limit))
         return [Row(*r) for r in await cur.fetchall()]
@@ -604,15 +604,17 @@ class Database:
     @staticmethod
     def _where(user_id: int, *, q: str = "", kind: str | None = None, category: str | None = None,
                since: str = "0001-01-01", until: str = "9999-12-31", min_amount: float | None = None,
-               max_amount: float | None = None) -> tuple[str, list]:
+               max_amount: float | None = None, transfers: bool = False) -> tuple[str, list]:
         sql = ["WHERE user_id=? AND created_at>=? AND created_at<?"]
         args: list = [user_id, since, until]
         if kind == "saving":  # the piggy bank view: deposits and withdrawals
             sql.append("AND kind IN ('saving','unsave')")
         elif kind:
             sql.append("AND kind=?"); args.append(kind)
-        else:  # the piggy bank lives only in its own view and the opening balance is hidden:
-            sql.append("AND kind NOT IN ('saving','unsave','opening')")  # not in history, totals or clearing
+        elif transfers:  # history lists piggy bank moves too
+            sql.append("AND kind<>'opening'")
+        else:  # clearing must not touch the piggy bank or the opening balance
+            sql.append("AND kind NOT IN ('saving','unsave','opening')")
         if category:
             sql.append("AND category=?"); args.append(category)
         if min_amount is not None:
@@ -630,15 +632,15 @@ class Database:
         return " ".join(sql), args
 
     async def search(self, user_id: int, *, limit: int = 30, offset: int = 0, **filters) -> list[Row]:
-        where, args = self._where(user_id, **filters)
+        where, args = self._where(user_id, transfers=True, **filters)
         cur = await self.conn.execute(
             f"SELECT {_COLS} FROM expenses {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             [*args, limit, offset])
         return [Row(*r) for r in await cur.fetchall()]
 
-    async def filtered_totals(self, user_id: int, **filters) -> dict:
+    async def filtered_totals(self, user_id: int, transfers: bool = True, **filters) -> dict:
         """Count and money totals of everything the filters match (for the bar above the history list)."""
-        where, args = self._where(user_id, **filters)
+        where, args = self._where(user_id, transfers=transfers, **filters)
         cur = await self.conn.execute(f"SELECT kind, COUNT(*), SUM(amount) FROM expenses {where} GROUP BY kind", args)
         out = {"count": 0, "expense": 0.0, "income": 0.0, "saving": 0.0, "unsave": 0.0}
         for k, n, a in await cur.fetchall():
@@ -649,7 +651,7 @@ class Database:
     async def clear(self, user_id: int, since: str = "0001-01-01", until: str = "9999-12-31",
                     dry_run: bool = False) -> dict:
         where, args = self._where(user_id, since=since, until=until)
-        info = await self.filtered_totals(user_id, since=since, until=until)
+        info = await self.filtered_totals(user_id, transfers=False, since=since, until=until)
         if dry_run or not info["count"]:
             return {**info, "batch": None}
         batch = uuid.uuid4().hex

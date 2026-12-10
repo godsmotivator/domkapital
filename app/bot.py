@@ -529,7 +529,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("last"))
     async def last(msg: Message) -> None:
-        rows = await db.last(acc(), 10, piggy=False)
+        rows = await db.last(acc(), 10)
         if not rows:
             await msg.answer("Записей пока нет.")
             return
@@ -537,7 +537,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         lines, kb = ["🕘 Последние записи:"], []
         for i, r in enumerate(rows, 1):
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
-            sign = {"income": "+", "saving": "🐷 "}.get(r.kind, "−")
+            sign = {"income": "+", "saving": "🐷 −", "unsave": "🐷 +"}.get(r.kind, "−")
             orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
             lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(r.amount)} {cur}{orig} ({r.category})")
         buttons = [InlineKeyboardButton(text=f"❌ {i}", callback_data=f"del:{r.id}") for i, r in enumerate(rows, 1)]

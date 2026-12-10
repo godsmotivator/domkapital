@@ -185,7 +185,7 @@ async def test_piggy_bank_flow(h):
     assert "170" in await bot.say("/piggy")
     stats = await bot.say("/stats")
     assert "🐷" not in stats and "копилк" not in stats.lower()   # the piggy bank is shown only by /piggy
-    assert "Записей пока нет" in await bot.say("/last")
+    assert "из копилки" in await bot.say("/last")                 # transfers are listed among the records
 
 
 async def test_piggy_category_button_flips_record(h):

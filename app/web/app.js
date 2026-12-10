@@ -247,7 +247,8 @@ function recRow(r, withDate) {
   if (r.currency) meta.append(" · ", el("span", "fx", fmt(r.orig_amount) + " " + r.symbol + " × " + fmt(r.rate)));
   main.append(el("div", "d", r.description), meta);
   if (r.tags || r.note) main.append(el("div", "m tags", [r.tags.split(" ").filter(Boolean).map(t => "#" + t).join(" "), r.note].filter(Boolean).join(" · ")));
-  const plus = r.kind === "income" || r.kind === "saving";
+  // on the piggy page a deposit is a plus; everywhere else it is money leaving the balance
+  const plus = r.kind === "income" || r.kind === (S.page === "piggy" ? "saving" : "unsave");
   b.append(ico, main, el("div", "a" + (r.kind === "income" ? " pos" : ""), (plus ? "+" : "−") + money(r.amount)));
   b.onclick = () => openEdit(r);
   return b;
