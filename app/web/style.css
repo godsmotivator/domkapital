@@ -225,3 +225,7 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .rec.cur .ico.coin { background: rgba(245, 166, 35, .18); color: #d98a00; border-radius: 50%; }
 .rec.cur .d { text-transform: none; }
 .rec.cur .tick { color: var(--accent); font-weight: 700; width: 18px; text-align: right; }
+.sheet.picker { height: 80vh; padding-top: 0; }
+.pickhead { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 8px 0 10px; }
+.picksearch { width: 100%; border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: 16px; outline: none; margin-bottom: 8px; }
+.rec.cur.on { font-weight: 600; }

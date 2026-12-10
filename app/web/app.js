@@ -93,27 +93,44 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet()
 
 /* our own currency list instead of the phone's: ordinary money and crypto apart */
 function closePick() { document.querySelectorAll(".pick-bg").forEach(x => x.remove()); }
+/* Russian words people type for coins whose names are English */
+const SEARCH_WORDS = {BTC: "биткоин биткойн", ETH: "эфир эфириум", USDT: "тезер юсдт", USDC: "юсдс", TON: "тон тонкоин",
+  SOL: "солана сол", BNB: "бнб бинанс", XRP: "рипл", LTC: "лайткоин", DOGE: "доге догикоин", USD: "бакс"};
+/* money and crypto on separate tabs; the search looks through both, so long lists need no scrolling */
 function openCurList(list, chosen, onPick) {
   closePick();
-  const bg = el("div", "sheet-bg pick-bg on"), sh = el("div", "sheet");
-  sh.append(el("div", "grab"), el("h3", "", "Выберите валюту"));
-  for (const [title, crypto] of [["Валюты", false], ["Криптовалюта", true]]) {
-    const part = list.filter(c => !!c.crypto === crypto); if (!part.length) continue;
-    sh.append(el("div", "label", (crypto ? "🪙 " : "💵 ") + title));
-    const card = el("div", "card flush");
-    for (const c of part) {
-      const row = el("button", "rec cur" + (c.code === chosen ? " on" : "")); row.type = "button";
-      const main = el("div", "main"); main.append(el("div", "d", c.name || c.code), el("div", "m", c.code));
-      const mark = c.symbol && c.symbol.length <= 2 ? c.symbol : c.code[0];
-      row.append(el("div", "ico" + (crypto ? " coin" : ""), mark), main, el("div", "tick", c.code === chosen ? "✓" : ""));
-      row.onclick = () => { haptic("tap"); bg.remove(); onPick(c.code); };
-      card.append(row);
-    }
-    sh.append(card);
-  }
+  const bg = el("div", "sheet-bg pick-bg on"), sh = el("div", "sheet picker");
+  const head = el("div", "pickhead"), body = el("div");
+  const search = input("search", "", {placeholder: "Поиск: доллар, евро, биткоин…", autocapitalize: "off"});
+  search.className = "picksearch";
+  const seg = el("div", "seg");
+  let crypto = !!(list.find(c => c.code === chosen) || {}).crypto;
+  const tabs = [["💵 Валюты", false], ["🪙 Крипта", true]].map(([title, isCrypto]) => {
+    const b = el("button", "", title); b.type = "button";
+    b.onclick = () => { haptic("tap"); crypto = isCrypto; search.value = ""; draw(); };
+    seg.append(b); return [b, isCrypto];
+  });
+  const row = c => {
+    const r = el("button", "rec cur" + (c.code === chosen ? " on" : "")); r.type = "button";
+    const main = el("div", "main"); main.append(el("div", "d", c.name || c.code), el("div", "m", c.code));
+    const mark = c.symbol && c.symbol.length <= 2 ? c.symbol : c.code[0];
+    r.append(el("div", "ico" + (c.crypto ? " coin" : ""), mark), main, el("div", "tick", c.code === chosen ? "✓" : ""));
+    r.onclick = () => { haptic("tap"); bg.remove(); onPick(c.code); };
+    return r;
+  };
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    tabs.forEach(([b, isCrypto]) => b.classList.toggle("on", !q && isCrypto === crypto));
+    const part = list.filter(c => q ? [c.code, c.name, c.symbol, SEARCH_WORDS[c.code]].join(" ").toLowerCase().includes(q) : !!c.crypto === crypto);
+    const card = el("div", "card flush"); part.forEach(c => card.append(row(c)));
+    body.replaceChildren(part.length ? card : el("div", "empty", "Ничего не нашлось"));
+    sh.scrollTop = 0;
+  };
+  search.oninput = draw;
+  head.append(el("div", "grab"), search, seg); sh.append(head, body); draw();
   bg.onclick = e => { if (e.target === bg) bg.remove(); };
   bg.append(sh); document.body.append(bg);
-  const on = sh.querySelector(".cur.on"); if (on) on.scrollIntoView({block: "center"});
+  const on = sh.querySelector(".cur.on"); if (on) on.scrollIntoView({block: "nearest"});
 }
 /* looks like a select and has `.value` and `.onchange` like one; `base` is the value that stands for lari */
 function curPicker(value, {base = "GEL", list = ensureCurrencies} = {}) {
