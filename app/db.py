@@ -190,7 +190,7 @@ class Database:
         return Row(*r) if r else None
 
     async def last(self, user_id: int, limit: int = 10, piggy: bool = True) -> list[Row]:
-        only = "" if piggy else "AND kind NOT IN ('saving','unsave') "
+        only = "AND kind<>'opening' " if piggy else "AND kind NOT IN ('saving','unsave','opening') "
         cur = await self.conn.execute(
             f"SELECT {_COLS} FROM expenses WHERE user_id=? {only}ORDER BY id DESC LIMIT ?", (user_id, limit))
         return [Row(*r) for r in await cur.fetchall()]
@@ -450,7 +450,7 @@ class Database:
     async def balance(self, user_id: int, until_iso: str = "9999-12-31") -> float:
         """Money on hand by that moment: income minus expenses minus what was moved into the piggy bank."""
         cur = await self.conn.execute(
-            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount ELSE -amount END),0) "
+            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount WHEN 'opening' THEN amount ELSE -amount END),0) "
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         return round(float((await cur.fetchone())[0]), 2)
 
@@ -492,8 +492,8 @@ class Database:
             sql.append("AND kind IN ('saving','unsave')")
         elif kind:
             sql.append("AND kind=?"); args.append(kind)
-        else:  # the piggy bank lives only in its own view: not in history, totals or clearing
-            sql.append("AND kind NOT IN ('saving','unsave')")
+        else:  # the piggy bank lives only in its own view and the opening balance is hidden:
+            sql.append("AND kind NOT IN ('saving','unsave','opening')")  # not in history, totals or clearing
         if category:
             sql.append("AND category=?"); args.append(category)
         if min_amount is not None:
@@ -602,7 +602,7 @@ class Database:
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate", "tags", "note"])
-        names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}
+        names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки", "opening": "начальный остаток"}
         for created, kind, amount, category, desc, currency, orig, rate, tags, note in await cur.fetchall():
             local = datetime.fromisoformat(created).astimezone(tz).strftime("%Y-%m-%d %H:%M")
             w.writerow([local, names.get(kind, "расход"), amount, _cell(category), _cell(desc), currency or "", orig or "", rate or "",

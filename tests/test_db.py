@@ -48,3 +48,17 @@ async def test_savings_total_and_rate_repricing(tmp_path):
     csv = (await db.export_csv(1)).decode("utf-8-sig")
     assert "USD" in csv and "в копилку" in csv
     await db.close()
+
+
+async def test_opening_balance_counts_but_is_never_listed(tmp_path):
+    db = Database(str(tmp_path / "o.db"))
+    await db.connect()
+    await db.add(1, 100, "зарплата", "Доход", kind="income")
+    await db.add(1, 745, "начальный остаток", "Доход", kind="opening")
+    assert await db.balance(1) == 845
+    assert [r.description for r in await db.search(1)] == ["зарплата"]
+    assert [r.description for r in await db.last(1)] == ["зарплата"]          # so /undo cannot remove it
+    assert (await db.filtered_totals(1))["income"] == 100
+    assert (await db.clear(1))["count"] == 1 and await db.balance(1) == 745   # clearing history keeps it
+    assert "начальный остаток" in (await db.export_csv(1)).decode("utf-8-sig")
+    await db.close()
