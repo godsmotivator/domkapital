@@ -472,7 +472,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if held:
             lines.append("\nСостав:")
             for h in held:
-                line = f"{h['symbol']} {fmt(h['qty'])} {h['code']}"
+                name = h["code"] if h["symbol"] == h["code"] else f"{h['symbol']} {h['code']}"
+                line = f"{fmt(h['qty'])} {name}"
                 if h["rate"]:
                     sign = "+" if h["pnl"] >= 0 else "−"
                     line += (f" — сейчас {fmt(h['rate'])} {cur} за 1, стоит {fmt(h['value'])} {cur} "

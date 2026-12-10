@@ -32,6 +32,7 @@ const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: Math.
 const V = n => n / S.view.rate;
 const vsym = () => S.view.code === "GEL" ? S.cur : S.view.symbol;
 const money = n => fmt(V(n)) + " " + vsym();
+const curName = c => c.symbol && c.symbol !== c.code ? c.symbol + " " + c.code : c.code;   // not «USDT USDT»
 const color = c => COLORS[c] || "#94a3b8";
 const haptic = t => { try { if (tg && tg.HapticFeedback) t === "tap" ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
 
@@ -370,7 +371,7 @@ function formMode(box, presetKind) {
   const rateField = field("Курс", rate); rateField.hidden = true;
   const curField = field("Валюта", curSel);
   const row = el("div", "rate-row"); row.append(curField, rateField);
-  ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => curSel.append(new Option(c.symbol + " " + c.code, c.code))));
+  ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => curSel.append(new Option(curName(c), c.code))));
   const sym = () => { const c = (S.currencies || []).find(x => x.code === curSel.value); return c ? c.symbol : S.cur; };
   curSel.onchange = async () => {
     const foreign = curSel.value !== "GEL";
@@ -630,7 +631,7 @@ function openViewPicker() {
     const box = el("div", "cats");
     for (const c of list) {
       const b = el("button", c.code === S.view.code ? "on" : ""); b.type = "button";
-      b.append(el("span", "", c.symbol), el("span", "", c.code));
+      b.append(el("span", "", c.symbol), el("span", "", c.symbol === c.code ? "" : c.code));
       b.onclick = async () => {
         try { await setView(c.code); closeSheet(); haptic("success"); refresh(); }
         catch (e) { toast("Не удалось получить курс"); }
@@ -714,7 +715,7 @@ function openBill(b, after) {
     const name = input("text", b ? b.name : "", {maxLength: 60, placeholder: "Например: интернет"});
     const amount = input("text", b ? b.amount : "", {inputMode: "decimal", placeholder: "0"});
     const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
-    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(c.symbol + " " + c.code, c.code))); cur.value = b && b.currency || ""; });
+    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))); cur.value = b && b.currency || ""; });
     const date = input("date", b ? b.due_date : (S.today || new Date().toISOString().slice(0, 10)));
     const rep = el("select");
     for (const [v, t] of [["", "Разово"], ["month", "Каждый месяц"], ["week", "Каждую неделю"], ["year", "Каждый год"]]) rep.append(new Option(t, v));
@@ -789,7 +790,7 @@ async function loadPiggy(quiet) {
       const hc = el("div", "card flush");
       for (const h of foreign) {
         const row = el("div", "rec"), main = el("div", "main");
-        main.append(el("div", "d", h.symbol + " " + fmt(h.qty) + " " + h.code),
+        main.append(el("div", "d", fmt(h.qty) + " " + curName(h)),
           el("div", "m", h.rate ? "курс " + fmt(Math.round(h.rate * 10000) / 10000) + " " + S.cur + " · " + h.source + " · вложено " + fmt(V(h.cost))
                                : "курс сейчас недоступен · вложено " + money(h.cost)));
         const right = el("div", "a"); right.style.textAlign = "right";
