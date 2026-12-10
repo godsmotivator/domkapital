@@ -23,7 +23,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
 from .llm import LLMClient
-from .parser import Expense, parse_simple
+from .parser import Expense, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
 from .scheduler import run_forever
@@ -655,7 +655,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await msg.answer("Не расслышал, попробуйте ещё раз.")
             return
         await msg.answer(f"🎙 «{text}»")
-        await handle_text(msg, text)
+        await handle_text(msg, normalize_speech(text))  # «142, 21» is one sum
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def text(msg: Message) -> None:

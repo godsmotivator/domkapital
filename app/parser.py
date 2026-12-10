@@ -57,6 +57,15 @@ def _num_str(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:.2f}"
 
 
+def _rank(value: float) -> int:
+    """Place of a number word: hundreds 3, tens 2, units 1. «Тринадцать» takes both tens and units."""
+    if value >= 100:
+        return 3
+    if value >= 20:
+        return 2
+    return 1
+
+
 def _words_to_digits(text: str) -> str:
     tokens = re.split(r"(\s+)", text)
     out: list[str] = []
@@ -65,6 +74,7 @@ def _words_to_digits(text: str) -> str:
         word = tokens[i].lower().rstrip(_PUNCT)
         if tokens[i].strip() and (word in _WORD_VALUES or (_scale_of(word) and False)):
             total, current, last = 0.0, 0.0, i
+            rank = 4  # words of one number go from hundreds down; «сорок два двадцать один» is two numbers
             j = i
             while j < len(tokens):
                 w = tokens[j].lower().rstrip(_PUNCT)
@@ -72,10 +82,15 @@ def _words_to_digits(text: str) -> str:
                     j += 1
                     continue
                 if w in _WORD_VALUES:
-                    current += _WORD_VALUES[w]
+                    value = _WORD_VALUES[w]
+                    if _rank(value) >= rank:
+                        break
+                    rank = 1 if 10 <= value < 20 else _rank(value)
+                    current += value
                 elif _scale_of(w):
                     total += (current or 1) * _scale_of(w)
                     current = 0.0
+                    rank = 4
                 else:
                     break
                 last = j
@@ -96,11 +111,39 @@ _MULT = [
 ]
 
 
+# --- fractions said aloud: «три с половиной», «3 запятая 5», «142 лари 21 тетри» ---------
+_CHANGE = r"(?:тетри|копе\w+)"
+_FRACTIONS = [
+    (re.compile(r"(?<![\d.,])(\d+)\s+с\s+половиной", re.IGNORECASE), lambda m: f"{m[1]}.5"),
+    (re.compile(r"(?<![\d.,])(\d+)\s+(?:запятая|точка)\s+(\d{1,2})(?!\d)", re.IGNORECASE), lambda m: f"{m[1]}.{m[2]}"),
+    (re.compile(r"(?<![\d.,])(\d+)\s+цел\w+\s+(?:и\s+)?(\d)\s+десят\w+", re.IGNORECASE), lambda m: f"{m[1]}.{m[2]}"),
+    (re.compile(rf"(?<![\d.,])(\d+)\s*(?:лари|лар\w*|₾)\s*(?:и\s+|,\s*)?(\d{{1,2}})\s*{_CHANGE}", re.IGNORECASE),
+     lambda m: f"{m[1]}.{int(m[2]):02d} лари"),
+    (re.compile(rf"(?<![\d.,])(\d{{1,2}})\s*{_CHANGE}", re.IGNORECASE), lambda m: f"{int(m[1]) / 100:.2f} лари"),
+]
+# in a voice message a second short number with nothing of its own is the fraction: «142, 21», «3 и 5»
+_SPOKEN_FRACTION = re.compile(
+    r"(?<![\d.,])(\d+)(?:\s*,\s*|\s+и\s+|\s+)(\d{1,2})"
+    r"(?=\s*(?:$|[.!?;](?!\d)|,\s*[^\d\s]|(?:лари|лар(?![\wь])|доллар\w*|евро|руб\w*|₾|\$|€)(?!\w))|\s+и\s+[^\d\s])",
+    re.IGNORECASE)
+
+
+def _fractions(text: str) -> str:
+    for rx, repl in _FRACTIONS:
+        text = rx.sub(repl, text)
+    return text
+
+
+def normalize_speech(text: str) -> str:
+    """A voice transcript with every sum written as one number."""
+    return _SPOKEN_FRACTION.sub(lambda m: f"{m[1]}.{m[2]}", normalize_numbers(text))
+
+
 def normalize_numbers(text: str) -> str:
     text = _words_to_digits(text)
     for rx, mult in _MULT:
         text = rx.sub(lambda m: _num_str(float(m.group(1).replace(",", ".")) * mult), text)
-    return text
+    return _fractions(text)
 
 
 # --- «потратил 500 на обед», «заплатил 300 за такси» ----------------------------------

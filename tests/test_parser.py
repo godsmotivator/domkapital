@@ -189,3 +189,25 @@ def test_misheard_coin_name_does_not_stay_as_description():
     from app.llm import parse_llm_json
     e = parse_llm_json('{"expenses":[{"amount":2,"description":"тезера","kind":"saving","currency":"USDT"}]}')[0]
     assert (e.currency, e.description) == ("USDT", "в копилку")
+
+
+@pytest.mark.parametrize("said,amounts", [
+    ("Продукты 142, 21.", [142.21]), ("Продукты 142 21", [142.21]), ("кофе 3, 5", [3.5]), ("кофе три пять", [3.5]),
+    ("кофе три и пять", [3.5]), ("кофе три с половиной", [3.5]), ("кофе три пятьдесят", [3.5]),
+    ("кофе 3 запятая 5", [3.5]), ("кофе 3 точка 50", [3.5]), ("хлеб 50 тетри", [0.5]),
+    ("продукты сто сорок два двадцать один", [142.21]), ("Продукты 142 лари 21 копейка.", [142.21]),
+    ("кофе 3 лари 5 тетри", [3.05]), ("кофе 3 50 лари", [3.5]),
+    ("такси 12, продукты 64", [12, 64]), ("кофе 3, 5 и такси 10", [3.5, 10]), ("такси 12 и продукты 64", [12, 64]),
+    ("зарплата 1 200", [1200]), ("аренда двести пятьдесят", [250]), ("налог две тысячи пятьсот", [2500]),
+    ("кино двадцать пять", [25]), ("обед тринадцать", [13]),
+])
+def test_sums_as_they_are_said_aloud(said, amounts):
+    from app.parser import normalize_speech
+    got = parse_simple(normalize_speech(said))
+    assert got is not None and [e.amount for e in got] == amounts
+
+
+def test_spoken_rules_leave_dates_alone():
+    from app.parser import normalize_speech
+    for text in ["оплатить интернет 50 15 числа", "каждый месяц 5 числа аренда 1200"]:
+        assert normalize_speech(text) == text
