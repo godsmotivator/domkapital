@@ -445,9 +445,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
 
     @routes.delete("/api/records/{rid}")
     async def delete(request: web.Request):
-        try:
-            rid = int(as_id(request.match_info["rid"]))
-        except ValueError:
+        rid = as_id(request.match_info["rid"])
+        if rid is None:
             return web.json_response({"error": "bad_id"}, status=400)
         row = await db.delete(request["uid"], rid)
         return web.json_response({"deleted": bool(row)}, status=200 if row else 404)
@@ -666,9 +665,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
 
     @routes.delete("/api/recurring/{rid}")
     async def recurring_delete(request: web.Request):
-        try:
-            rid = int(as_id(request.match_info["rid"]))
-        except ValueError:
+        rid = as_id(request.match_info["rid"])
+        if rid is None:
             return web.json_response({"error": "bad_id"}, status=400)
         ok = await db.delete_recurring(request["uid"], rid)
         return web.json_response({"deleted": ok}, status=200 if ok else 404)
