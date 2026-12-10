@@ -16,7 +16,7 @@ from .tz import user_tz
 from .security import daily_backup
 from .config import Settings
 from .db import Database
-from .digest import due_digests
+from .digest import due_digests, due_evenings
 from .recurring import run_due
 
 log = logging.getLogger(__name__)
@@ -63,6 +63,11 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
         if await _send(bot, access, user_id, text, reply_markup=kb):
             await db.mark_debt_reminded(d["id"], day)
     await offsite_backups(bot, db, settings, moment)
+    for user_id, key in await due_evenings(db, settings, moment):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Не напоминать", callback_data="evoff")]])
+        if await _send(bot, access, user_id, EVENING_TEXT, reply_markup=kb):
+            await db.mark_noticed(user_id, key)
     for user_id, week, text in await due_digests(db, settings, now):
         if await _send(bot, access, user_id, text):
             await db.mark_digest(user_id, week)
@@ -86,6 +91,10 @@ async def offsite_backups(bot: Bot, db: Database, settings: Settings, now: datet
             log.warning("Could not send the weekly copy: %s", e)
             continue
         await db.mark_noticed(owner, key)
+
+
+EVENING_TEXT = ("🌙 Сегодня ничего не записано. Были траты? Напишите или скажите их сюда, например «кофе 8».\n"
+                "Заодно можно свериться: «на руках 40, на карте 25».")
 
 
 BACKUP_CAPTION = ("💾 Копия ваших данных на случай, если с сервером что-то случится. Открывать её не нужно, "

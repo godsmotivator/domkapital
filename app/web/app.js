@@ -5,13 +5,13 @@ if (tg) { tg.ready(); tg.expand(); }
 const initData = tg ? tg.initData : "";
 
 const PERIODS = {day: "День", week: "Неделя", month: "Месяц", year: "Год", all: "Всё"};
-const ICONS = {"Продукты": "🛒", "Кафе и рестораны": "☕", "Транспорт": "🚕", "Жильё": "🏠", "Здоровье": "💊",
+const ICONS = {"Сверка": "⚖️", "Продукты": "🛒", "Кафе и рестораны": "☕", "Транспорт": "🚕", "Жильё": "🏠", "Здоровье": "💊",
   "Развлечения": "🎬", "Одежда": "👕", "Связь": "📱", "Подарки": "🎁", "Образование": "📚", "Прочее": "🧾", "Доход": "💰", "Копилка": "🐷", "Из копилки": "🐷"};
 const COLORS = {"Продукты": "#34a853", "Кафе и рестораны": "#f59e0b", "Транспорт": "#3b82f6", "Жильё": "#8b5cf6",
   "Здоровье": "#ef4444", "Развлечения": "#ec4899", "Одежда": "#14b8a6", "Связь": "#6366f1", "Подарки": "#f97316",
   "Образование": "#0ea5e9", "Прочее": "#94a3b8", "Доход": "#2fa35a", "Копилка": "#e879a9", "Из копилки": "#e879a9"};
 const EXTRA = ["Доход", "Копилка", "Из копилки"];
-const KIND_TITLE = {expense: "Расход", income: "Доход", saving: "В копилку", unsave: "Из копилки"};
+const KIND_TITLE = {expense: "Расход", income: "Доход", saving: "В копилку", unsave: "Из копилки", adjust: "Сверка баланса"};
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 const S = {
@@ -309,8 +309,8 @@ function recRow(r, withDate) {
   main.append(el("div", "d", r.description), meta);
   if (r.tags || r.note) main.append(el("div", "m tags", [r.tags.split(" ").filter(Boolean).map(t => "#" + t).join(" "), r.note].filter(Boolean).join(" · ")));
   // on the piggy page a deposit is a plus; everywhere else it is money leaving the balance
-  const plus = r.kind === "income" || r.kind === (S.page === "piggy" ? "saving" : "unsave");
-  b.append(ico, main, el("div", "a" + (r.kind === "income" ? " pos" : ""), (plus ? "+" : "−") + money(r.amount)));
+  const plus = r.kind === "adjust" ? r.amount > 0 : r.kind === "income" || r.kind === (S.page === "piggy" ? "saving" : "unsave");
+  b.append(ico, main, el("div", "a" + (r.kind === "income" ? " pos" : ""), (plus ? "+" : "−") + money(Math.abs(r.amount))));
   b.onclick = () => openEdit(r);
   return b;
 }
@@ -319,6 +319,7 @@ async function removeRecord(r) {
   try {
     await send("DELETE", "/api/records/" + r.id);
     closeSheet(); haptic("success"); refresh(true);
+    if (r.kind === "adjust") return toast("Сверка удалена");
     toast("Удалено", "Отменить", async () => {
       await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
         rate: r.rate, usd_rate: r.usd_rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
@@ -342,6 +343,10 @@ function delRow(r, withDate) {
 function openEdit(r) {
   openSheet(sh => {
     sh.append(el("h3", "", KIND_TITLE[r.kind] || "Запись"));
+    if (r.kind === "adjust") {
+      sh.append(el("div", "hint", niceDate(r.date) + ": поправка " + (r.amount > 0 ? "+" : "−") + fmt(Math.abs(r.amount)) + " " + S.cur + ". Не считается ни расходом, ни доходом."));
+      const gone = el("button", "btn danger", "Удалить сверку"); gone.onclick = () => removeRecord(r); sh.append(gone); return;
+    }
     const amount = input("text", r.amount, {inputMode: "decimal"});
     const desc = input("text", r.description, {maxLength: 100});
     const date = input("date", r.date);
@@ -504,6 +509,31 @@ function seriesCaption(period, key) {
   return niceDate(key);
 }
 
+/* «how much do you really have?»: cash and card are added up */
+function openReconcile(balance) {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Сверить баланс"), el("div", "hint", "Напишите, сколько денег есть на самом деле. Сейчас в приложении: " + fmt(balance) + " " + S.cur));
+    const cash = input("text", "", {inputMode: "decimal", placeholder: "0"}), card = input("text", "", {inputMode: "decimal", placeholder: "0"});
+    const row = el("div", "rate-row"); row.append(field("Наличные, " + S.cur, cash), field("На карте, " + S.cur, card));
+    const out = el("div", "calcres"), spent = input("checkbox", ""), check = el("label", "checkline");
+    check.append(spent, el("span", "", "Это были траты: записать в расходы")); check.hidden = true;
+    const total = () => cash.value.trim() || card.value.trim() ? (num(cash.value) || 0) + (num(card.value) || 0) : null;
+    cash.oninput = card.oninput = () => {
+      const t = total(), d = t == null ? null : Math.round((t - balance) * 100) / 100;
+      out.textContent = d == null ? "" : d ? "Разница: " + (d > 0 ? "+" : "−") + fmt(Math.abs(d)) + " " + S.cur : "Всё сходится ✓";
+      check.hidden = !(d < 0);
+    };
+    const save = el("button", "btn", "Сверить");
+    save.onclick = async () => {
+      const t = total();
+      if (t == null || !(t >= 0)) return toast("Введите сумму");
+      save.disabled = true;
+      try { await send("POST", "/api/reconcile", {actual: t, as_expense: !check.hidden && spent.checked}); haptic("success"); closeSheet(); toast("Баланс сверён"); refresh(true); }
+      catch (e) { toast("Не получилось сверить"); } finally { save.disabled = false; }
+    };
+    sh.append(row, out, check, save);
+  });
+}
 function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
@@ -530,6 +560,7 @@ function renderOverview(s, recent) {
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
   if (S.view.code !== "GEL") chips.append(el("span", "chip", "1 " + S.view.symbol + " = " + fmt(S.view.rate) + " " + S.cur + " · " + S.view.source));
   if (chips.children.length) hero.append(chips);
+  if (!s.back) { const check = el("button", "reconcile", "⚖️ Сверить баланс"); check.onclick = () => openReconcile(s.balance); hero.append(check); }
   root.append(hero);
 
   if (s.bills_due && s.bills_due.length) {
@@ -1199,7 +1230,10 @@ async function renderMore() {
     const us = el("button", "linkrow"); us.append(el("span", "", "👥 Пользователи"), el("span", "muted", "›"));
     us.onclick = openUsers; card.append(us);
   }
-  card.append(cats, r1, r2, vrow, lim, rec, dg); root.append(card);
+  const ev = el("label", "row"), evbox = input("checkbox", ""); evbox.checked = st.evening;
+  evbox.onchange = async () => { try { await send("POST", "/api/settings", {evening: evbox.checked}); toast(evbox.checked ? "Напоминание включено" : "Напоминание выключено"); } catch (e) { evbox.checked = !evbox.checked; toast("Не получилось сохранить"); } };
+  ev.append(el("span", "", "Напоминать в 21:00, если нет записей"), evbox);
+  card.append(cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };

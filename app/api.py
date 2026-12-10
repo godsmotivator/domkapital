@@ -419,6 +419,21 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             await rule_from_record(db, settings.timezone, uid, rec_id, body["repeat"])
         return web.json_response({"added": 1})
 
+    @routes.post("/api/reconcile")
+    async def reconcile(request: web.Request):
+        """The user says how much money they really have; `as_expense` books a shortfall as spending."""
+        try:
+            body = await request.json()
+            actual = float(body["actual"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not 0 <= actual < 1e12:
+            return web.json_response({"error": "bad_amount"}, status=400)
+        diff, rec_id = await db.reconcile(request["uid"], round(actual, 2))
+        if rec_id and diff < 0 and body.get("as_expense") is True:
+            await db.adjust_to_expense(request["uid"], rec_id)
+        return web.json_response({"diff": diff, "balance": await db.balance(request["uid"])})
+
     @routes.post("/api/clear")
     async def clear(request: web.Request):
         """Delete history for a date range (or everything). `dry_run` only counts. Undo with /api/restore."""
@@ -468,6 +483,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         row = await db.get(uid, rid)
         if row is None:
             return web.json_response({"error": "not_found"}, status=404)
+        if row.kind == "adjust":  # a correction can only be deleted
+            return web.json_response({"error": "bad_request"}, status=400)
         fields: dict = {}
         if "category" in body:
             cat = body["category"]
@@ -823,6 +840,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         digest, _ = await db.digest_state(request["uid"])
         return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency,
                                   "digest": digest, "role": request["role"],
+                                  "evening": await db.evening_enabled(request["uid"]),
                                   "currencies": [{"code": c, "symbol": s, "name": NAMES.get(c, c), "crypto": c in CRYPTO}
                                                  for c, s in SYMBOLS.items()]})
 
@@ -834,6 +852,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             body = None
         if isinstance(body, dict) and "digest" in body:
             await db.set_digest(request["uid"], bool(body["digest"]))
+            return web.json_response({"ok": True})
+        if isinstance(body, dict) and "evening" in body:
+            await db.set_evening(request["uid"], bool(body["evening"]))
             return web.json_response({"ok": True})
         try:
             name = str((await request.json()).get("timezone", ""))[:64]

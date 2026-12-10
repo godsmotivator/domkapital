@@ -229,3 +229,4 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .pickhead { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 8px 0 10px; }
 .picksearch { width: 100%; border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: 16px; outline: none; margin-bottom: 8px; }
 .rec.cur.on { font-weight: 600; }
+.reconcile { border: 0; background: var(--bg); color: var(--accent); border-radius: 10px; padding: 8px 12px; margin-top: 12px; font-size: 13px; }

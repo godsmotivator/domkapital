@@ -185,7 +185,8 @@ class Database:
         for table, col, typ in (("expenses", "tags", "TEXT"), ("expenses", "note", "TEXT"), ("trash", "tags", "TEXT"),
                                 ("trash", "note", "TEXT"), ("expenses", "usd_rate", "REAL"),
                                 ("trash", "usd_rate", "REAL"), ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
-                                ("user_settings", "last_digest", "TEXT")):
+                                ("user_settings", "last_digest", "TEXT"),
+                                ("user_settings", "evening", "INTEGER NOT NULL DEFAULT 1")):
             cur = await self._conn.execute(f"PRAGMA table_info({table})")
             if col not in [r[1] for r in await cur.fetchall()]:
                 await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
@@ -247,7 +248,8 @@ class Database:
         """Change the category; picking «Доход» turns the record into income, any other into an expense."""
         kind = kind_for_category(category)
         cur = await self.conn.execute(
-            "UPDATE expenses SET category=?, kind=? WHERE id=? AND user_id=?", (category, kind, rec_id, user_id))
+            "UPDATE expenses SET category=?, kind=? WHERE id=? AND user_id=? AND kind<>'adjust'",
+            (category, kind, rec_id, user_id))
         await self.conn.commit()
         if cur.rowcount and kind in ("saving", "unsave"):
             await self._fill_usd_rate(user_id, rec_id)
@@ -373,6 +375,41 @@ class Database:
         await self.conn.execute(
             "INSERT INTO user_settings(user_id, last_digest) VALUES (?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
+        await self.conn.commit()
+
+    # --- matching the balance with real money ------------------------------------
+    async def reconcile(self, user_id: int, actual: float) -> tuple[float, int | None]:
+        """Make the balance equal to `actual`. Returns (correction, record id); the correction is a record of
+        its own kind, signed, and counts neither as spending nor as income."""
+        diff = round(actual - await self.balance(user_id), 2)
+        if not diff:
+            return 0.0, None
+        return diff, await self.add(user_id, diff, "сверка баланса", "Сверка", kind="adjust")
+
+    async def adjust_to_expense(self, user_id: int, rec_id: int) -> float | None:
+        """«That was money I spent and did not write down»: a shortfall becomes an ordinary expense."""
+        cur = await self.conn.execute(
+            "UPDATE expenses SET kind='expense', amount=-amount, category=?, description=? "
+            "WHERE id=? AND user_id=? AND kind='adjust' AND amount<0", (OTHER, "незаписанные траты", rec_id, user_id))
+        await self.conn.commit()
+        return (await self.get(user_id, rec_id)).amount if cur.rowcount else None
+
+    # --- evening reminder --------------------------------------------------------
+    async def has_records(self, user_id: int, since_iso: str = "0001-01-01") -> bool:
+        cur = await self.conn.execute(
+            "SELECT 1 FROM expenses WHERE user_id=? AND created_at>=? AND kind<>'opening' LIMIT 1",
+            (user_id, since_iso))
+        return await cur.fetchone() is not None
+
+    async def evening_enabled(self, user_id: int) -> bool:
+        cur = await self.conn.execute("SELECT evening FROM user_settings WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        return bool(r[0]) if r else True
+
+    async def set_evening(self, user_id: int, enabled: bool) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_settings(user_id, evening) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET evening=excluded.evening", (user_id, int(enabled)))
         await self.conn.commit()
 
     # --- invited people ----------------------------------------------------------
@@ -509,7 +546,7 @@ class Database:
     async def balance(self, user_id: int, until_iso: str = "9999-12-31") -> float:
         """Money on hand by that moment: income minus expenses minus what was moved into the piggy bank."""
         cur = await self.conn.execute(
-            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount WHEN 'opening' THEN amount ELSE -amount END),0) "
+            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount WHEN 'opening' THEN amount WHEN 'adjust' THEN amount ELSE -amount END),0) "
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         records = float((await cur.fetchone())[0])
         cur = await self.conn.execute("SELECT COALESCE(SUM(amount),0) FROM debt_moves WHERE user_id=? AND at<?",
@@ -755,7 +792,8 @@ class Database:
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["date", "type", "amount", "category", "description", "currency", "original_amount", "rate", "tags", "note"])
-        names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки", "opening": "начальный остаток"}
+        names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки", "opening": "начальный остаток",
+                 "adjust": "сверка баланса"}
         for created, kind, amount, category, desc, currency, orig, rate, tags, note in await cur.fetchall():
             local = datetime.fromisoformat(created).astimezone(tz).strftime("%Y-%m-%d %H:%M")
             w.writerow([local, names.get(kind, "расход"), amount, _cell(category), _cell(desc), currency or "", orig or "", rate or "",

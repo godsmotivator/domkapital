@@ -9,6 +9,7 @@ from .periods import period_range
 from .tz import user_tz
 
 SEND_WEEKDAY, SEND_HOUR = 6, 20  # Sunday, from 20:00 local
+EVENING_HOUR = 21
 
 
 def _n(v: float) -> str:
@@ -63,14 +64,34 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
     return "\n".join(lines)
 
 
+async def ledgers(db: Database, settings: Settings) -> set[int]:
+    """Every account that gets its own messages: owners and invited people with a separate ledger."""
+    own = {m["account_id"] for m in await db.list_members()
+           if m["mode"] == "own" and m["owner_id"] in settings.allowed_users}
+    return (set(settings.allowed_users) | own) or set(await db.users())
+
+
+async def due_evenings(db: Database, settings: Settings, now: datetime | None = None) -> list[tuple[int, str]]:
+    """(user_id, notice key) for those who wrote nothing today and should be asked at 21:00."""
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for uid in await ledgers(db, settings):
+        local = now.astimezone(await user_tz(db, settings.timezone, uid))
+        key = f"evening:{local:%Y-%m-%d}"
+        if local.hour < EVENING_HOUR or not await db.evening_enabled(uid) or await db.noticed(uid, key):
+            continue
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        # someone who has never written anything is not nagged
+        if await db.has_records(uid) and not await db.has_records(uid, midnight.isoformat(timespec="seconds")):
+            out.append((uid, key))
+    return out
+
+
 async def due_digests(db: Database, settings: Settings, now: datetime | None = None) -> list[tuple[int, str, str]]:
     """(user_id, week key, text) for everyone whose Sunday evening has come and was not served yet."""
     now = now or datetime.now(timezone.utc)
-    own = {m["account_id"] for m in await db.list_members()
-           if m["mode"] == "own" and m["owner_id"] in settings.allowed_users}
-    users = (set(settings.allowed_users) | own) or set(await db.users())
     out = []
-    for uid in users:
+    for uid in await ledgers(db, settings):
         tz = await user_tz(db, settings.timezone, uid)
         local = now.astimezone(tz)
         if local.weekday() != SEND_WEEKDAY or local.hour < SEND_HOUR:

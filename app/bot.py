@@ -27,6 +27,7 @@ from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
 from .offsite import owner_copy
+from .reconcile import parse_actual
 from .outlook import goal_progress
 from .scheduler import BACKUP_CAPTION, run_forever
 from .security import RateLimiter, private_files
@@ -69,6 +70,7 @@ HELP = (
     "/repeat — повторяющиеся платежи (пример: «каждый месяц 5 числа аренда 1200»)\n"
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
+    "/balance — сверить баланс (пример: «на руках 11» или «наличные 40, карта 25»)\n"
     "/debts — долги (пример: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200»)\n"
     "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
     "/users — пригласить или отключить людей (только владелец)\n"
@@ -223,6 +225,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
+        actual = parse_actual(normalize_numbers(clean))
+        if actual is not None:
+            await reconcile(msg, actual)
+            return
         repaid = debts.match_repayment(clean, await db.list_debts(acc()))
         if repaid:
             await repay(msg, repaid[0], repaid[1], repaid[0]["remaining"])
@@ -258,6 +264,47 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
             await save(msg, items, tags, note)
+
+    async def reconcile(msg: Message, actual: float) -> None:
+        uid = acc()
+        diff, rec_id = await db.reconcile(uid, actual)
+        if rec_id is None:
+            await msg.answer(f"⚖️ Всё сходится: на счету {money(actual)}.")
+            return
+        buttons = [InlineKeyboardButton(text="↩️ Отменить", callback_data=f"del:{rec_id}")]
+        if diff < 0:
+            buttons.insert(0, InlineKeyboardButton(text="🧾 Это были траты", callback_data=f"adjx:{rec_id}"))
+        sign = "+" if diff > 0 else "−"
+        await msg.answer(f"⚖️ Сверил: на счету {money(actual)}. Было {money(round(actual - diff, 2))}, "
+                         f"поправка {sign}{money(abs(diff))}.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]))
+
+    @router.message(Command("balance"))
+    async def balance_cmd(msg: Message, command: CommandObject) -> None:
+        numbers = (command.args or "").replace(",", ".").split()
+        try:
+            total = sum(float(n) for n in numbers)
+        except ValueError:
+            total = -1
+        if numbers and 0 <= total < 1e12:
+            await reconcile(msg, round(total, 2))
+            return
+        await msg.answer(f"На счету: {money(await db.balance(acc()))}" + chr(10) +
+                         "Чтобы свериться, напишите, сколько есть на самом деле: «на руках 11» или "
+                         "«наличные 40, карта 25».")
+
+    @router.callback_query(F.data.startswith("adjx:"))
+    async def adjust_expense_cb(cb: CallbackQuery) -> None:
+        amount = await db.adjust_to_expense(acc(), int(cb.data.split(":", 1)[1]))
+        if amount is not None:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.answer("Уже изменено" if amount is None else f"Записал расход {money(amount)}")
+
+    @router.callback_query(F.data == "evoff")
+    async def evening_off_cb(cb: CallbackQuery) -> None:
+        await db.set_evening(acc(), False)
+        await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.answer("Больше не напомню. Включить снова можно в приложении: «Ещё»", show_alert=True)
 
     async def balance_line(uid: int) -> str:
         return f"На счету: {money(await db.balance(uid))}"
@@ -537,9 +584,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         lines, kb = ["🕘 Последние записи:"], []
         for i, r in enumerate(rows, 1):
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
-            sign = {"income": "+", "saving": "🐷 −", "unsave": "🐷 +"}.get(r.kind, "−")
+            sign = {"income": "+", "saving": "🐷 −", "unsave": "🐷 +", "adjust": "⚖️ +" if r.amount > 0 else "⚖️ −"}.get(r.kind, "−")
             orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
-            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(r.amount)} {cur}{orig} ({r.category})")
+            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(abs(r.amount))} {cur}{orig} ({r.category})")
         buttons = [InlineKeyboardButton(text=f"❌ {i}", callback_data=f"del:{r.id}") for i, r in enumerate(rows, 1)]
         kb = [buttons[i:i + 5] for i in range(0, len(buttons), 5)]
         await msg.answer("\n".join(lines) + "\n\nНажмите ❌ с номером, чтобы удалить запись.",
@@ -549,7 +596,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     async def undo(msg: Message) -> None:
         r = await db.undo(acc())
         await msg.answer("Нечего отменять." if r is None else
-                         f"↩️ Отменено: {r.description} — {fmt(r.amount)} {cur}")
+                         f"↩️ Отменено: {r.description} — {fmt(abs(r.amount))} {cur}")
 
     @router.message(Command("export"))
     async def export(msg: Message) -> None:
