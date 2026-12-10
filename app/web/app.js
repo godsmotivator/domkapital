@@ -471,6 +471,12 @@ function renderOverview(s, recent) {
   if (chips.children.length) hero.append(chips);
   root.append(hero);
 
+  const up = s.upcoming, balanceCard = root.querySelector(".hero");
+  if (up && up.total && balanceCard && !S.back) {
+    const line = el("div", "freeline" + (up.free < 0 ? " short" : ""));
+    line.append(el("span", "", up.free < 0 ? "Не хватает на оплаты" : "Свободно после оплат"), el("b", "", money(Math.abs(up.free))));
+    balanceCard.append(line, el("div", "hint", "Оплатить за " + up.days + " дней: " + money(up.total) + (up.unknown ? " (часть без курса не посчитана)" : "")));
+  }
   if (s.bills_due && s.bills_due.length) {
     root.append(el("div", "label", "Пора оплатить"));
     const card = el("div", "card flush");
@@ -710,9 +716,11 @@ function billRow(b, after) {
   const when = niceDate(b.due_date) + " · " + b.when + (b.repeat && b.period ? " · " + b.repeat : "");
   main.append(el("div", "d", b.name), el("div", "m" + (b.days_left < 0 ? " late" : b.days_left <= 3 ? " soon" : ""), when));
   const sum = b.currency ? fmt(b.amount) + " " + (b.symbol || b.currency) : money(b.amount);
-  row.append(ico, main, el("div", "a", sum)); row.onclick = () => openBill(b, after);
+  row.append(ico, main); row.onclick = () => openBill(b, after);
+  const side = el("div", "billside");
   const pay = el("button", "paybtn", "✓ Оплатил"); pay.onclick = () => payBill(b, null, after);
-  wrap.append(row, pay); return wrap;
+  side.append(el("div", "a", sum), pay);
+  wrap.append(row, side); return wrap;
 }
 async function payBill(b, amount, after) {
   try {
@@ -757,16 +765,98 @@ function openBill(b, after) {
     } else sh.append(save);
   });
 }
+function billsSwitch() {
+  const seg = el("div", "seg billseg");
+  for (const [k, v] of [["bills", "Оплаты"], ["debts", "Долги"]]) {
+    const b = el("button", (S.billsTab || "bills") === k ? "on" : "", v);
+    b.onclick = () => { S.billsTab = k; S.lastKey = null; loadBills(); };
+    seg.append(b);
+  }
+  return seg;
+}
+function debtRow(d) {
+  const wrap = el("div", "bill"), row = el("button", "rec"), mine = d.direction === "me";
+  const main = el("div", "main");
+  main.append(el("div", "d", d.person), el("div", "m" + (d.days_left == null ? "" : d.days_left < 0 ? " late" : d.days_left <= 3 ? " soon" : ""),
+    d.due_date ? niceDate(d.due_date) + " · " + d.when : "без срока"));
+  row.append(el("div", "ico", mine ? "📤" : "📥"), main); row.onclick = () => openDebt(d);
+  const side = el("div", "billside");
+  side.append(el("div", "a", d.currency ? fmt(d.remaining) + " " + d.symbol : money(d.remaining)));
+  const done = el("button", "paybtn", mine ? "✓ Отдал" : "✓ Вернули"); done.onclick = () => repayDebt(d, null);
+  side.append(done); wrap.append(row, side); return wrap;
+}
+async function repayDebt(d, amount) {
+  try { await send("POST", "/api/debts/" + d.id + "/repay", {remaining: d.remaining, amount}); haptic("success"); closeSheet(); toast("Отмечено, баланс обновлён"); }
+  catch (e) { toast(e.status === 409 ? "Уже отмечено" : "Не получилось"); }
+  refresh(true);
+}
+function openDebt(d) {
+  openSheet(sh => {
+    if (d) {
+      sh.append(el("h3", "", d.person), el("div", "hint", (d.direction === "me" ? "Вы должны " : "Вам должны ") + fmt(d.remaining) + " " + (d.symbol || S.cur)));
+      const part = input("text", d.remaining, {inputMode: "decimal"}); sh.append(field("Сколько вернули сейчас", part, "big"));
+      const ok = el("button", "btn", "✓ Отметить возврат");
+      ok.onclick = () => num(part.value) > 0 ? repayDebt(d, num(part.value)) : toast("Введите сумму");
+      const del = el("button", "btn danger", "Удалить долг (как будто его не было)");
+      del.onclick = async () => { try { await send("DELETE", "/api/debts/" + d.id); closeSheet(); toast("Удалено, баланс пересчитан"); refresh(true); } catch (e) { toast("Не получилось"); } };
+      sh.append(ok, del); return;
+    }
+    sh.append(el("h3", "", "Новый долг"));
+    let dir = "them";
+    const seg = el("div", "seg"); seg.style.marginBottom = "12px";
+    for (const [k, v] of [["them", "Дал я (мне должны)"], ["me", "Взял я (я должен)"]]) {
+      const b = el("button", k === dir ? "on" : "", v); b.type = "button";
+      b.onclick = () => { dir = k; seg.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); };
+      seg.append(b);
+    }
+    const person = input("text", "", {maxLength: 40, placeholder: "Имя"});
+    const amount = input("text", "", {inputMode: "decimal", placeholder: "0"});
+    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
+    ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))));
+    const due = input("date", "");
+    const row = el("div", "rate-row"); row.append(field("Сумма", amount), field("Валюта", cur));
+    const moved = el("input"); moved.type = "checkbox"; moved.checked = true;
+    const check = el("label", "checkline"); check.append(moved, el("span", "", "Деньги прошли сейчас: изменить баланс"));
+    sh.append(seg, field("Кто", person), row, field("Вернуть до (необязательно)", due), check);
+    const save = el("button", "btn", "Записать");
+    save.onclick = async () => {
+      if (!person.value.trim()) return toast("Напишите имя");
+      if (!(num(amount.value) > 0)) return toast("Введите сумму больше нуля");
+      try {
+        await send("POST", "/api/debts", {direction: dir, person: person.value, amount: num(amount.value), currency: cur.value, due_date: due.value || null, moved: moved.checked});
+        haptic("success"); closeSheet(); toast("Долг записан"); refresh(true);
+      } catch (e) { toast(e.message === "no_rate" ? "Не узнал курс валюты" : "Не получилось записать"); }
+    };
+    sh.append(save);
+  });
+}
+async function loadDebts(quiet) {
+  const r = await api("/api/debts");
+  S.cur = r.currency;
+  const key = "debts|" + JSON.stringify(r);
+  if (quiet && key === S.lastKey) return;
+  S.lastKey = key;
+  const root = $("page-bills"); root.replaceChildren(billsSwitch());
+  const add = el("button", "btn", "＋ Записать долг"); add.onclick = () => openDebt(null); root.append(add);
+  for (const [title, dir, total] of [["Вам должны", "them", r.owed_to_me], ["Вы должны", "me", r.i_owe]]) {
+    const items = r.debts.filter(d => d.direction === dir); if (!items.length) continue;
+    root.append(el("div", "label", title + ": " + money(total)));
+    const card = el("div", "card flush"); items.forEach(d => card.append(debtRow(d))); root.append(card);
+  }
+  if (!r.debts.length) root.append(el("div", "empty", "Долгов нет. Можно написать в чат: «дал в долг Гиоргию 100 до пятницы» или «занял у Нино 200»."));
+  root.append(el("div", "hint", "Долг меняет баланс, но не считается ни расходом, ни доходом."));
+}
 async function loadBills(quiet) {
   try {
     await ensureCategories();
+    if (S.billsTab === "debts") return await loadDebts(quiet);
     const r = await api("/api/bills");
     S.cur = r.currency;
     const key = "bills|" + JSON.stringify(r);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;
-    const root = $("page-bills"); root.replaceChildren();
-    const add = el("button", "btn", "＋ Добавить оплату"); add.onclick = () => openBill(null); add.style.marginTop = "12px";
+    const root = $("page-bills"); root.replaceChildren(billsSwitch());
+    const add = el("button", "btn", "＋ Добавить оплату"); add.onclick = () => openBill(null);
     root.append(add);
     if (r.month_total) root.append(el("div", "hint", "В ближайшие 30 дней: " + money(r.month_total)));
     const groups = [["Просрочено", b => b.days_left < 0], ["Ближайшие 7 дней", b => b.days_left >= 0 && b.days_left <= 7], ["Позже", b => b.days_left > 7]];
@@ -798,6 +888,7 @@ async function loadPiggy(quiet) {
     const put = el("button", "btn", "＋ Пополнить"), take = el("button", "btn ghost", "− Снять");
     put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");
     acts.append(put, take); hero.append(acts); root.append(hero);
+    root.append(goalCard(sum.goal));
     const foreign = sum.holdings.filter(h => h.code !== "GEL");
     if (foreign.length) {
       root.append(el("div", "label", "Состав и курсы"));
@@ -824,6 +915,38 @@ async function loadPiggy(quiet) {
     root.append(card);
     if (rec.has_more) root.append(el("div", "hint", "Показаны последние 100 операций."));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
+
+function goalCard(g) {
+  const card = el("button", "card goal"); card.onclick = () => openGoal(g);
+  if (!g) { card.append(el("div", "d", "🎯 Поставить цель"), el("div", "m", "Например: накопить 2000 $ к лету")); return card; }
+  const unit = g.currency || S.cur, sym = c => fmt(c) + " " + unit;
+  card.append(el("div", "d", "🎯 Цель: " + sym(g.amount) + (g.due_date ? " до " + niceDate(g.due_date) + " " + g.due_date.slice(0, 4) : "")));
+  if (g.saved == null) { card.append(el("div", "m", "Курс сейчас недоступен")); return card; }
+  const tr = el("div", "track"), f = el("div", "fill"); f.style.width = g.share * 100 + "%"; tr.append(f);
+  let text = Math.round(g.share * 100) + "% · накоплено " + sym(g.saved);
+  text += g.left ? " · осталось " + sym(g.left) + (g.per_month ? " · по " + sym(g.per_month) + " в месяц" : "") : " · цель достигнута 🎉";
+  card.append(tr, el("div", "m", text));
+  return card;
+}
+function openGoal(g) {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Цель копилки"));
+    const amount = input("text", g ? g.amount : "", {inputMode: "decimal", placeholder: "Например: 2000"});
+    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
+    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))); cur.value = g && g.currency || ""; });
+    const due = input("date", g && g.due_date || "");
+    const row = el("div", "rate-row"); row.append(field("Накопить", amount), field("Валюта", cur));
+    sh.append(row, field("К какой дате (необязательно)", due));
+    const save = el("button", "btn", "Сохранить");
+    save.onclick = async () => {
+      if (!(num(amount.value) > 0)) return toast("Введите сумму больше нуля");
+      try { await send("PUT", "/api/goal", {amount: num(amount.value), currency: cur.value, due_date: due.value || null}); haptic("success"); closeSheet(); toast("Цель сохранена"); refresh(true); }
+      catch (e) { toast("Не получилось сохранить"); }
+    };
+    sh.append(save);
+    if (g) { const del = el("button", "btn danger", "Убрать цель"); del.onclick = async () => { try { await send("DELETE", "/api/goal"); closeSheet(); toast("Цель убрана"); refresh(true); } catch (e) { toast("Не получилось"); } }; sh.append(del); }
+  });
 }
 
 /* ---------- limits ---------- */

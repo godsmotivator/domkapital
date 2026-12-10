@@ -186,7 +186,10 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .hero .spancap + .sub { margin-top: 2px; }
 .bill { display: flex; align-items: center; gap: 10px; }
 .bill > .rec { flex: 1; min-width: 0; }
-.bill .paybtn { border: 0; background: var(--accent); color: #fff; border-radius: 10px; padding: 8px 10px; margin-right: 10px; font-size: 13px; white-space: nowrap; }
+.bill .rec .d { white-space: normal; overflow-wrap: anywhere; }
+.billside { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.billside .a { font-weight: 600; white-space: nowrap; }
+.bill .paybtn { border: 0; background: var(--accent); color: #fff; border-radius: 10px; padding: 7px 10px; font-size: 13px; white-space: nowrap; }
 .rec .m.late { color: var(--red); }
 .rec .m.soon { color: #f59e0b; }
 .recwrap { display: flex; align-items: center; gap: 4px; }
@@ -194,3 +197,10 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .recwrap > .rec { flex: 1; min-width: 0; }
 .recdel { border: 0; background: none; color: var(--hint); font-size: 16px; padding: 10px 2px 10px 8px; opacity: .75; white-space: nowrap; }
 .recdel.sure { background: var(--red); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 13px; opacity: 1; }
+.billseg { margin: 12px 0; }
+.freeline { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.freeline.short, .freeline.short b { color: var(--red); }
+.goal { display: block; width: 100%; text-align: left; border: 0; margin-top: 12px; }
+.goal .m { color: var(--hint); font-size: 13px; margin-top: 4px; }
+.goal .track { margin-top: 8px; }
+.checkline { display: flex; align-items: center; gap: 8px; margin: 10px 0; }

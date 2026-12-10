@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.methods import GetMe, SendMessage, SetChatMenuButton
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from app.access import Access
 from app.bot import build_router
@@ -44,6 +44,15 @@ class World:
         msg = Message(message_id=self.n, date=datetime.now(), chat=Chat(id=user.id, type=chat_type),
                       from_user=user, text=text)
         await self.dp.feed_update(self.bot, Update(update_id=self.n, message=msg))
+        return self.session.calls[before:]
+
+    async def press(self, user, data):
+        self.n += 1
+        before = len(self.session.calls)
+        msg = Message(message_id=self.n, date=datetime.now(), chat=Chat(id=user.id, type="private"),
+                      from_user=user, text="x").as_(self.bot)
+        query = CallbackQuery(id=str(self.n), from_user=user, chat_instance="1", message=msg, data=data)
+        await self.dp.feed_update(self.bot, Update(update_id=self.n, callback_query=query))
         return self.session.calls[before:]
 
 

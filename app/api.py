@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from . import bills
+from . import bills, debts
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
@@ -34,6 +34,7 @@ from .recurring import create_rules, describe, parse_command, rule_from_record, 
 from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
 from .security import HEADERS, Alarm, RateLimiter, content_policy
+from .outlook import goal_progress, upcoming
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
@@ -297,6 +298,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "currency": settings.currency, "period": period, "back": -offset, "label": label,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
+            "upcoming": {k: v for k, v in (await upcoming(db, rates, settings.timezone, uid)).items() if k != "keys"},
             "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
@@ -523,6 +525,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         holdings = await valuate(await db.holdings(uid), rates)
         return web.json_response({
             "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
+            "goal": await goal_progress(db, rates, settings.timezone, uid),
             "total": await db.savings_total(uid), "holdings": holdings, "custom_categories": await db.categories(uid),
             "all_categories": ALL_CATEGORIES + await custom_names(uid)})
 
@@ -640,6 +643,84 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.json_response({"error": status}, status=422 if status == "no_rate" else 409)
         return web.json_response({"record_id": info["record_id"], "amount": info["amount"],
                                   "next": info["next"].isoformat() if info["next"] else None})
+
+    # ---- debts and the piggy bank goal ------------------------------------------
+    def money_code(value) -> str | None:
+        code = str(value or "").upper()
+        return code if code in SYMBOLS and code != "GEL" else None
+
+    @routes.get("/api/debts")
+    async def debt_list(request: web.Request):
+        rows = await debts.view(db, rates, settings.timezone, request["uid"])
+        for d in rows:
+            d["symbol"] = SYMBOLS.get(d["currency"], d["currency"]) if d["currency"] else None
+        return web.json_response({
+            "debts": rows, "currency": settings.currency,
+            "owed_to_me": round(sum(d["base_remaining"] for d in rows if d["direction"] == "them"), 2),
+            "i_owe": round(sum(d["base_remaining"] for d in rows if d["direction"] == "me"), 2)})
+
+    @routes.post("/api/debts")
+    async def debt_add(request: web.Request):
+        try:
+            body = await request.json()
+            person = " ".join(str(body["person"]).split())[:40]
+            amount = round(float(body["amount"]), 8)
+            due = date_cls.fromisoformat(str(body["due_date"])).isoformat() if body.get("due_date") else None
+            direction = str(body["direction"])
+            code = money_code(body.get("currency"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not person or not (0 < amount < 1e12) or direction not in ("them", "me"):
+            return web.json_response({"error": "bad_request"}, status=400)
+        rate = None
+        if code:
+            found = await rates.get(code) if rates else None
+            if not found:
+                return web.json_response({"error": "no_rate"}, status=422)
+            rate = found[0]
+        debt_id = await db.add_debt(request["uid"], person, amount, direction, code, rate, due,
+                                    bool(body.get("moved", True)))
+        return web.json_response({"id": debt_id})
+
+    @routes.post("/api/debts/{did}/repay")
+    async def debt_repay(request: web.Request):
+        did = as_id(request.match_info["did"])
+        try:
+            body = await request.json()
+            expected = float(body["remaining"])
+            amount = float(body["amount"]) if body.get("amount") else expected
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if did is None or not (0 < amount < 1e12):
+            return web.json_response({"error": "bad_request"}, status=400)
+        left = await db.repay_debt(request["uid"], did, amount, expected)
+        if left is None:
+            return web.json_response({"error": "gone"}, status=409)
+        return web.json_response({"remaining": left})
+
+    @routes.delete("/api/debts/{did}")
+    async def debt_delete(request: web.Request):
+        did = as_id(request.match_info["did"])
+        ok = did is not None and await db.delete_debt(request["uid"], did)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    @routes.put("/api/goal")
+    async def goal_set(request: web.Request):
+        try:
+            body = await request.json()
+            amount = round(float(body["amount"]), 2)
+            due = date_cls.fromisoformat(str(body["due_date"])).isoformat() if body.get("due_date") else None
+            code = money_code(body.get("currency"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not (0 < amount < 1e12):
+            return web.json_response({"error": "bad_request"}, status=400)
+        await db.set_goal(request["uid"], amount, code, due)
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/goal")
+    async def goal_delete(request: web.Request):
+        return web.json_response({"deleted": await db.delete_goal(request["uid"])})
 
     @routes.get("/api/recurring")
     async def recurring_list(request: web.Request):

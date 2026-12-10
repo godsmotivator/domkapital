@@ -77,6 +77,37 @@ CREATE TABLE IF NOT EXISTS bills (
     day INTEGER NOT NULL,
     last_reminded TEXT
 );
+CREATE TABLE IF NOT EXISTS debts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    person TEXT NOT NULL,
+    amount REAL NOT NULL,
+    remaining REAL NOT NULL,
+    currency TEXT,
+    rate REAL,
+    direction TEXT NOT NULL,
+    due_date TEXT,
+    created_at TEXT NOT NULL,
+    last_reminded TEXT
+);
+CREATE TABLE IF NOT EXISTS debt_moves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    debt_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goals (
+    user_id INTEGER PRIMARY KEY,
+    amount REAL NOT NULL,
+    currency TEXT,
+    due_date TEXT
+);
+CREATE TABLE IF NOT EXISTS notices (
+    user_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
 CREATE TABLE IF NOT EXISTS members (
     user_id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL,
@@ -452,7 +483,95 @@ class Database:
         cur = await self.conn.execute(
             "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount WHEN 'opening' THEN amount ELSE -amount END),0) "
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
-        return round(float((await cur.fetchone())[0]), 2)
+        records = float((await cur.fetchone())[0])
+        cur = await self.conn.execute("SELECT COALESCE(SUM(amount),0) FROM debt_moves WHERE user_id=? AND at<?",
+                                      (user_id, until_iso))
+        return round(records + float((await cur.fetchone())[0]), 2)
+
+    # --- debts: money lent or borrowed changes the balance but is neither expense nor income
+    _DEBT = ("id", "user_id", "person", "amount", "remaining", "currency", "rate", "direction", "due_date",
+             "created_at", "last_reminded")
+
+    async def add_debt(self, user_id: int, person: str, amount: float, direction: str, currency: str | None = None,
+                       rate: float | None = None, due_date: str | None = None, moved: bool = True) -> int:
+        """`direction`: «them» they owe the user, «me» the user owes. `moved`: the money changed hands now."""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        cur = await self.conn.execute(
+            "INSERT INTO debts(user_id, person, amount, remaining, currency, rate, direction, due_date, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", (user_id, person, amount, amount, currency, rate, direction, due_date, now))
+        debt_id = cur.lastrowid
+        if moved:
+            base = round(amount * (rate or 1), 2)
+            await self.conn.execute("INSERT INTO debt_moves(user_id, debt_id, amount, at) VALUES (?,?,?,?)",
+                                    (user_id, debt_id, -base if direction == "them" else base, now))
+        await self.conn.commit()
+        return debt_id
+
+    async def list_debts(self, user_id: int) -> list[dict]:
+        """Open debts only, nearest due date first."""
+        cur = await self.conn.execute(
+            f"SELECT {', '.join(self._DEBT)} FROM debts WHERE user_id=? AND remaining>0.000001 "
+            "ORDER BY due_date IS NULL, due_date, id", (user_id,))
+        return [dict(zip(self._DEBT, r)) for r in await cur.fetchall()]
+
+    async def repay_debt(self, user_id: int, debt_id: int, amount: float, expected: float) -> float | None:
+        """Take `amount` off a debt whose remainder is still `expected` (so a double press does nothing).
+        Returns the new remainder, or None when the debt is gone or has changed."""
+        debt = next((d for d in await self.list_debts(user_id) if d["id"] == debt_id), None)
+        if debt is None or abs(debt["remaining"] - expected) > 1e-6:
+            return None
+        amount = min(amount, debt["remaining"])
+        left = round(debt["remaining"] - amount, 8)
+        cur = await self.conn.execute("UPDATE debts SET remaining=?, last_reminded=NULL WHERE id=? AND user_id=? "
+                                      "AND remaining=?", (left, debt_id, user_id, debt["remaining"]))
+        if not cur.rowcount:
+            return None
+        base = round(amount * (debt["rate"] or 1), 2)
+        await self.conn.execute("INSERT INTO debt_moves(user_id, debt_id, amount, at) VALUES (?,?,?,?)",
+                                (user_id, debt_id, base if debt["direction"] == "them" else -base,
+                                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        await self.conn.commit()
+        return left
+
+    async def delete_debt(self, user_id: int, debt_id: int) -> bool:
+        """Remove a debt written by mistake: the balance returns to what it was without it."""
+        cur = await self.conn.execute("DELETE FROM debts WHERE id=? AND user_id=?", (debt_id, user_id))
+        if cur.rowcount:
+            await self.conn.execute("DELETE FROM debt_moves WHERE debt_id=? AND user_id=?", (debt_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def mark_debt_reminded(self, debt_id: int, day: str) -> None:
+        await self.conn.execute("UPDATE debts SET last_reminded=? WHERE id=?", (day, debt_id))
+        await self.conn.commit()
+
+    async def debt_users(self) -> list[int]:
+        cur = await self.conn.execute("SELECT DISTINCT user_id FROM debts WHERE remaining>0.000001")
+        return [r[0] for r in await cur.fetchall()]
+
+    # --- piggy bank goal and one-time notices
+    async def get_goal(self, user_id: int) -> dict | None:
+        cur = await self.conn.execute("SELECT amount, currency, due_date FROM goals WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        return {"amount": r[0], "currency": r[1], "due_date": r[2]} if r else None
+
+    async def set_goal(self, user_id: int, amount: float, currency: str | None, due_date: str | None) -> None:
+        await self.conn.execute("INSERT OR REPLACE INTO goals(user_id, amount, currency, due_date) VALUES (?,?,?,?)",
+                                (user_id, amount, currency, due_date))
+        await self.conn.commit()
+
+    async def delete_goal(self, user_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM goals WHERE user_id=?", (user_id,))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def noticed(self, user_id: int, key: str) -> bool:
+        cur = await self.conn.execute("SELECT 1 FROM notices WHERE user_id=? AND key=?", (user_id, key))
+        return await cur.fetchone() is not None
+
+    async def mark_noticed(self, user_id: int, key: str) -> None:
+        await self.conn.execute("INSERT OR IGNORE INTO notices(user_id, key) VALUES (?,?)", (user_id, key))
+        await self.conn.commit()
 
     # --- settings & budgets --------------------------------------------------
     async def get_tz(self, user_id: int) -> str | None:

@@ -14,7 +14,8 @@ from .tz import user_tz
 PERIODS = {"": "разово", "week": "каждую неделю", "month": "каждый месяц", "year": "каждый год"}
 _MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
            "ноября", "декабря"]
-_WEEKDAYS = {"понедельник": 0, "вторник": 1, "среду": 2, "четверг": 3, "пятницу": 4, "субботу": 5, "воскресенье": 6}
+_WEEKDAYS = {"понедельник": 0, "вторник": 1, "среду": 2, "четверг": 3, "пятницу": 4, "субботу": 5, "воскресенье": 6,
+             "понедельника": 0, "вторника": 1, "среды": 2, "четверга": 3, "пятницы": 4, "субботы": 5, "воскресенья": 6}
 
 # «оплатить интернет 50 до 15 числа»; the infinitive means a plan, «оплатил» stays an ordinary expense
 _PLAN = re.compile(r"^(?:напомни(?:ть)?\s+(?:мне\s+)?)?(?:(?:о|за)платить|оплати)(?!\w)\s*", re.IGNORECASE)
@@ -39,7 +40,7 @@ def _day_of_month(day: int, today: date) -> date:
     return _clamped(year, month, day)
 
 
-def _find_date(text: str, today: date) -> tuple[date | None, str]:
+def find_date(text: str, today: date) -> tuple[date | None, str]:
     """Take the due date out of the phrase. Returns (date or None, remaining text)."""
     def cut(m: re.Match) -> str:
         return (text[:m.start()] + " " + text[m.end():]).strip()
@@ -87,7 +88,7 @@ def parse_bill(text: str, today: date) -> dict | None:
         if found:
             period, rest = name, (rest[:found.start()] + " " + rest[found.end():]).strip()
             break
-    due, rest = _find_date(rest, today)
+    due, rest = find_date(rest, today)
     if due is None and period:
         due = today
     if due is None and not plan and not m.group(0).lower().startswith("напомни"):

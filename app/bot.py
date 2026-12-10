@@ -14,7 +14,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, 
                            MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
-from . import bills
+from . import bills, debts
 from .access import INVITE_DAYS, MODES, Access, app_url
 from .api import make_app
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
@@ -23,10 +23,12 @@ from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
 from .llm import LLMClient
-from .parser import Expense, normalize_speech, parse_simple
+from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
-from .scheduler import run_forever
+from .offsite import owner_copy
+from .outlook import goal_progress, upcoming
+from .scheduler import BACKUP_CAPTION, run_forever
 from .security import RateLimiter, private_files
 from .tags import extract_meta
 from .periods import PERIODS, period_range
@@ -67,6 +69,8 @@ HELP = (
     "/repeat — повторяющиеся платежи (пример: «каждый месяц 5 числа аренда 1200»)\n"
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
+    "/debts — долги (пример: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200»)\n"
+    "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
     "/users — пригласить или отключить людей (только владелец)\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
@@ -219,6 +223,14 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
+        repaid = debts.match_repayment(clean, await db.list_debts(acc()))
+        if repaid:
+            await repay(msg, repaid[0], repaid[1], repaid[0]["remaining"])
+            return
+        loan = debts.parse_debt(normalize_numbers(clean), today)
+        if loan:
+            await add_loan(msg, loan)
+            return
         plan = bills.parse_bill(clean, today)
         if plan:
             await add_bill(msg, plan)
@@ -246,6 +258,92 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
             await save(msg, items, tags, note)
+
+    async def balance_line(uid: int) -> str:
+        return f"На счету: {money(await db.balance(uid))}"
+
+    async def add_loan(msg: Message, loan: dict) -> None:
+        uid = acc()
+        rate = loan["rate"]
+        if loan["currency"] and rate is None:
+            found = await rates.get(loan["currency"]) if rates else None
+            if not found:
+                await msg.answer(f"Не смог узнать курс {loan['currency']}. Напишите его: «… по курсу 2.7».")
+                return
+            rate = found[0]
+        debt_id = await db.add_debt(uid, loan["person"], loan["amount"], loan["direction"], loan["currency"], rate,
+                                    loan["due"].isoformat() if loan["due"] else None, loan["moved"])
+        total = money(loan["amount"], loan["currency"])
+        head = (f"🤝 Долг записан: {loan['person']}, вам должны {total}" if loan["direction"] == "them"
+                else f"🤝 Долг записан: {loan['person']}, вы должны {total}")
+        lines = [head]
+        if loan["due"]:
+            lines.append(f"Вернуть до {loan['due']:%d.%m}, напомню в этот день.")
+        lines.append(await balance_line(uid) if loan["moved"] else
+                     "Баланс не менял: напишите «дал в долг…» или «занял у…», если деньги прошли сейчас.")
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Вернули" if loan["direction"] == "them" else "✅ Отдал",
+                                 callback_data=f"dpay:{debt_id}:{float(loan['amount'])}"),
+            InlineKeyboardButton(text="❌ Удалить", callback_data=f"ddel:{debt_id}")]])
+        await msg.answer(chr(10).join(lines), reply_markup=kb)
+
+    async def repay(msg: Message, debt: dict, amount: float, expected: float) -> bool:
+        left = await db.repay_debt(acc(), debt["id"], amount, expected)
+        if left is None:
+            return False
+        done = "вернул(а) вам" if debt["direction"] == "them" else "получил(а) от вас"
+        rest = f"Осталось {money(left, debt['currency'])}." if left else "Долг закрыт."
+        await msg.answer(f"🤝 {debt['person']} {done} {money(amount, debt['currency'])}. {rest}" + chr(10) +
+                         await balance_line(acc()))
+        return True
+
+    async def debts_view(uid: int) -> tuple[str, InlineKeyboardMarkup | None]:
+        rows = await debts.view(db, rates, settings.timezone, uid)
+        if not rows:
+            return ("Долгов нет." + chr(10) + "Записать: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200».",
+                    None)
+        lines, kb = [], []
+        for direction, title in (("them", "Вам должны:"), ("me", "Вы должны:")):
+            part = [d for d in rows if d["direction"] == direction]
+            if not part:
+                continue
+            lines.append(title)
+            for d in part:
+                i = len(kb) + 1
+                due = f", до {datetime.fromisoformat(d['due_date']):%d.%m} ({d['when']})" if d["due_date"] else ""
+                lines.append(f"{i}. {d['person']} — {money(d['remaining'], d['currency'])}{due}")
+                kb.append([InlineKeyboardButton(text=f"✅ {i}. {d['person'][:18]}",
+                                                callback_data=f"dpay:{d['id']}:{d['remaining']}"),
+                           InlineKeyboardButton(text="❌", callback_data=f"ddel:{d['id']}")])
+            lines.append("")
+        return chr(10).join(lines).strip(), InlineKeyboardMarkup(inline_keyboard=kb[:20])
+
+    @router.message(Command("debts"))
+    async def debts_cmd(msg: Message) -> None:
+        text, kb = await debts_view(acc())
+        await msg.answer(text, reply_markup=kb)
+
+    @router.callback_query(F.data.startswith("dpay:"))
+    async def debt_pay_cb(cb: CallbackQuery) -> None:
+        _, debt_id, expected = cb.data.split(":")
+        debt = next((d for d in await db.list_debts(acc()) if d["id"] == int(debt_id)), None)
+        if debt is None or not await repay(cb.message, debt, float(expected), float(expected)):
+            return await cb.answer("Уже отмечено")
+        await cb.answer("Отметил")
+
+    @router.callback_query(F.data.startswith("ddel:"))
+    async def debt_delete_cb(cb: CallbackQuery) -> None:
+        ok = await db.delete_debt(acc(), int(cb.data.split(":", 1)[1]))
+        if ok:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.answer("Долг удалён, баланс пересчитан" if ok else "Уже удалён")
+
+    @router.message(Command("backup"))
+    async def backup_cmd(msg: Message) -> None:
+        if ACCESS.get()[1] != "owner":
+            return
+        await msg.answer_document(BufferedInputFile(await owner_copy(db, acc()), filename="domkapital.db"),
+                                  caption=BACKUP_CAPTION)
 
     async def add_bill(msg: Message, plan: dict) -> None:
         uid = acc()
@@ -465,6 +563,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         rows = await db.search(uid, limit=8, kind="saving")
         tz = await tz_of(uid)
         lines = [f"🐷 В копилке: {money(total)}"]
+        goal = await goal_progress(db, rates, settings.timezone, uid)
+        if goal and goal["saved"] is not None:
+            unit = goal["currency"]
+            line = f"🎯 Цель {money(goal['amount'], unit)}: {goal['share'] * 100:.0f}%, осталось {money(goal['left'], unit)}"
+            if goal["per_month"] and goal["left"]:
+                line += f" (по {money(goal['per_month'], unit)} в месяц)"
+            lines.append(line)
         held = [h for h in await valuate(await db.holdings(uid), rates) if h["code"] != "GEL" or len(lines) > 99]
         if held:
             lines.append("\nСостав:")
