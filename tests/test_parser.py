@@ -164,3 +164,22 @@ def test_two_currencies_in_one_item_goes_to_llm():
 def test_crypto_amounts(text, amount, cur):
     e = parse_simple(text)[0]
     assert (e.amount, e.currency, e.kind) == (amount, cur, "saving")
+
+
+@pytest.mark.parametrize("text,code", [
+    ("в копилку 3.5 салана", "SOL"), ("в копилку 3,5 соланы", "SOL"), ("в копилку 2 тон коин", "TON"),
+    ("в копилку 0.1 биткаин", "BTC"), ("в копилку 5 лайт коин", "LTC"), ("в копилку 1 этериум", "ETH"),
+])
+def test_coin_names_as_speech_recognition_writes_them(text, code):
+    assert parse_simple(text)[0].currency == code
+
+
+@pytest.mark.parametrize("text", ["салон 50", "сало 5", "купил 2 тонны песка 300", "солонка 7"])
+def test_lookalike_words_are_not_coins(text):
+    assert all(e.currency is None for e in parse_simple(text) or [])
+
+
+def test_model_answer_with_a_coin_as_description():
+    from app.llm import parse_llm_json
+    e = parse_llm_json('{"expenses":[{"amount":3.5,"description":"салана","category":"Копилка","kind":"saving"}]}')[0]
+    assert (e.currency, e.description, e.amount) == ("SOL", "в копилку", 3.5)

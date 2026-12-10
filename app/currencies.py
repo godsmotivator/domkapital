@@ -24,16 +24,16 @@ _TOKENS = {
     "KZT": ("₸", r"kzt|тенге"),
     "AMD": ("֏", r"amd|драм\w*"),
     "AZN": ("₼", r"azn|манат\w*"),
-    "BTC": ("₿", r"btc|биткоин\w*|биткойн\w*|битк\w*"),
-    "ETH": ("Ξ", r"eth|эфир\w*|эфириум\w*"),
-    "USDT": ("USDT", r"usdt|тезер\w*"),
-    "USDC": ("USDC", r"usdc"),
-    "TON": ("TON", r"ton|тонкоин\w*"),
-    "SOL": ("SOL", r"sol|солан\w*"),
-    "BNB": ("BNB", r"bnb"),
-    "XRP": ("XRP", r"xrp|рипл\w*"),
-    "LTC": ("Ł", r"ltc|лайткоин\w*"),
-    "DOGE": ("DOGE", r"doge|догикоин\w*|доге"),
+    "BTC": ("₿", r"btc|бит[кг]о?[ий]н\w*|битк\w*|биток|биткаин\w*|биткой"),
+    "ETH": ("Ξ", r"eth|эфир\w*|эфириум\w*|этериум\w*|ефириум\w*"),
+    "USDT": ("USDT", r"usdt|тезер\w*|тезар\w*|теза[ео]р\w*|юсдт"),
+    "USDC": ("USDC", r"usdc|юсдс"),
+    "TON": ("TON", r"ton|тон\s?коин\w*|тонкойн\w*"),
+    "SOL": ("SOL", r"sol|[сc][оа]ла+н\w*|солон[ау]"),
+    "BNB": ("BNB", r"bnb|бнб"),
+    "XRP": ("XRP", r"xrp|рипп?л\w*"),
+    "LTC": ("Ł", r"ltc|лайт\s?ко[ий]н\w*"),
+    "DOGE": ("DOGE", r"doge|дог[еи]\s?ко[ий]н\w*|додж\s?ко[ий]н\w*|доге"),
 }
 NUM = r"\d+(?:[.,]\d+)?"
 
@@ -49,6 +49,12 @@ _RATE_PATTERNS = [
     re.compile(rf"\s*(?:по\s+курсу|по\s+курс\w*|курс\w*|@)\s*:?\s*(?P<r>{NUM})(?![\d])", re.IGNORECASE),
     re.compile(rf"\s*по\s+(?P<r>{NUM})(?![\d])", re.IGNORECASE),
 ]
+
+
+def crypto_named(word: str) -> str | None:
+    """«салана» -> SOL: the whole text is nothing but the name of a coin."""
+    cleaned, code, _, ok = extract_currency("1 " + word.strip(" .,!?"))
+    return code if ok and code in CRYPTO and cleaned.strip() == "1" else None
 
 
 def to_float(raw: str) -> float:

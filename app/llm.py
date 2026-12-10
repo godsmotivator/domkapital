@@ -6,7 +6,7 @@ import logging
 import httpx
 
 from .categories import ALL_CATEGORIES, INCOME, OTHER, SAVINGS, UNSAVINGS
-from .currencies import SYMBOLS
+from .currencies import SYMBOLS, crypto_named
 from .parser import Expense
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ SYSTEM_PROMPT = (
     "7) Слова сразу после суммы («лари», «лар», «лап», «руб») это валюта или шум распознавания, не часть описания. "
     "8) Копилка: «отложил 100», «в копилку 50» -> kind=saving, category=\"Копилка\"; «снял из копилки 30» -> kind=unsave, category=\"Из копилки\". "
     "9) Если сумма названа не в лари (доллары, евро, рубли и т.д.), добавь поле currency с кодом ISO (USD, EUR, RUB, BTC, ETH, USDT, TON, ...; крипта тоже валюта, количество может быть дробным, например 0.005), amount оставь в этой валюте. "
+    "В голосе названия монет часто искажены: «салана», «солона» это SOL, «эфир» это ETH, «тезер» это USDT; пиши код в currency, а не название в description. "
     "Если назван курс («по курсу 2.7»), добавь поле rate числом (лари за 1 единицу валюты), иначе rate не пиши. "
     "Примеры. "
     "«Заплата 50 тысяч» -> "
@@ -41,7 +42,7 @@ SYSTEM_PROMPT = (
 )
 
 WHISPER_HINT = ("Учёт расходов и доходов: зарплата, аванс, продукты, такси, кофе, обед, аренда, кино, аптека, "
-                "лари, рублей, тысяч, потратил, получил.")
+                "лари, рублей, тысяч, потратил, получил, копилка, биткоин, эфир, солана, тезер, тонкоин, догикоин.")
 
 
 class LLMError(RuntimeError):
@@ -107,6 +108,11 @@ def parse_llm_json(content: str, extra_categories: list[str] | None = None) -> l
         code = str(item.get("currency") or "").upper() or None
         if code in ("GEL", "₾") or code not in SYMBOLS:
             code = None
+        kind = item.get("kind")
+        coin = None if code else crypto_named(desc)
+        if coin:  # the model took the coin's name for a description
+            code = coin
+            desc = {"saving": "в копилку", "unsave": "из копилки"}.get(kind, desc)
         try:
             rate = float(item["rate"]) if code and item.get("rate") else None
         except (TypeError, ValueError):
@@ -114,7 +120,6 @@ def parse_llm_json(content: str, extra_categories: list[str] | None = None) -> l
         if rate is not None and rate <= 0:
             rate = None
         extra = dict(currency=code, rate=rate)
-        kind = item.get("kind")
         if kind == "income":
             out.append(Expense(amount, desc, INCOME, "income", days_ago, **extra))
         elif kind == "saving":
