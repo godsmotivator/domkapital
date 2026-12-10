@@ -109,10 +109,10 @@ def parse_llm_json(content: str, extra_categories: list[str] | None = None) -> l
         if code in ("GEL", "₾") or code not in SYMBOLS:
             code = None
         kind = item.get("kind")
-        coin = None if code else crypto_named(desc)
-        if coin:  # the model took the coin's name for a description
+        coin = crypto_named(desc)
+        if coin and code in (None, coin):  # the description is only the coin's (misheard) name
             code = coin
-            desc = {"saving": "в копилку", "unsave": "из копилки"}.get(kind, desc)
+            desc = {"saving": "в копилку", "unsave": "из копилки"}.get(kind, coin.lower())
         try:
             rate = float(item["rate"]) if code and item.get("rate") else None
         except (TypeError, ValueError):

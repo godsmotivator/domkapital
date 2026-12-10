@@ -183,3 +183,9 @@ def test_model_answer_with_a_coin_as_description():
     from app.llm import parse_llm_json
     e = parse_llm_json('{"expenses":[{"amount":3.5,"description":"салана","category":"Копилка","kind":"saving"}]}')[0]
     assert (e.currency, e.description, e.amount) == ("SOL", "в копилку", 3.5)
+
+
+def test_misheard_coin_name_does_not_stay_as_description():
+    from app.llm import parse_llm_json
+    e = parse_llm_json('{"expenses":[{"amount":2,"description":"тезера","kind":"saving","currency":"USDT"}]}')[0]
+    assert (e.currency, e.description) == ("USDT", "в копилку")
