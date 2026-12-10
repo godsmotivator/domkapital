@@ -784,6 +784,12 @@ async def run() -> None:
     bot = Bot(settings.bot_token)
     dp = Dispatcher()
     rates = RateService("GEL")
+
+    async def usd_rate() -> float | None:
+        found = await rates.get("USD")
+        return found[0] if found else None
+
+    db.usd_rate = usd_rate  # piggy bank moves remember the dollar rate of their day
     dp.include_router(build_router(settings, db, llm, rates))
     runner = None
     if settings.webapp_url:

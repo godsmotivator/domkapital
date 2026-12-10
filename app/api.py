@@ -207,7 +207,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
                 "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M"),
                 "currency": r.currency, "orig_amount": r.orig_amount, "rate": r.rate, "tags": r.tags, "note": r.note,
-                "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
+                "usd_rate": r.usd_rate, "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
 
     def int_param(request: web.Request, name: str, default: int, lo: int, hi: int) -> int:
         try:
@@ -406,9 +406,15 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if when is None:
             return web.json_response({"error": "bad_date"}, status=400)
         default_desc = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}.get(kind, (category or "").lower())
+        try:  # «undo delete» sends back the dollar rate the record was bought at
+            usd_rate = float(body["usd_rate"]) if body.get("usd_rate") else None
+        except (TypeError, ValueError):
+            usd_rate = None
+        if usd_rate is not None and not (0 < usd_rate < 1e6):
+            usd_rate = None
         rec_id = await db.add(uid, conv.amount, description or default_desc, category, when, kind,
                               conv.currency, conv.orig_amount, conv.rate, tags=normalize_tags(body.get("tags")),
-                              note=str(body.get("note") or "").strip()[:200])
+                              note=str(body.get("note") or "").strip()[:200], usd_rate=usd_rate)
         if body.get("repeat") in ("week", "month"):
             await rule_from_record(db, settings.timezone, uid, rec_id, body["repeat"])
         return web.json_response({"added": 1})
@@ -522,6 +528,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         uid = request["uid"]
         tz = await user_tz(db, settings.timezone, uid)
         holdings = await valuate(await db.holdings(uid), rates)
+        costs, usd = await db.usd_costs(uid), await rates.get("USD") if rates else None
+        for h in holdings:  # what was paid, in dollars of the day of each purchase
+            dollars, rest = costs.get(None if h["code"] == "GEL" else h["code"], (0.0, 0.0))
+            h["cost_usd"] = dollars + (rest / usd[0] if usd else 0) if usd or not rest else None
         return web.json_response({
             "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
             "goal": await goal_progress(db, rates, settings.timezone, uid),

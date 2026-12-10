@@ -154,18 +154,20 @@ class Row:
     rate: float | None = None        # base currency per 1 unit of `currency`
     tags: str = ""                   # space separated, lowercase
     note: str = ""
+    usd_rate: float | None = None   # piggy bank moves: base currency per 1 dollar on that day
 
 
 _COLS = ("id, amount, description, category, created_at, kind, currency, orig_amount, rate, "
-         "COALESCE(tags,''), COALESCE(note,'')")
+         "COALESCE(tags,''), COALESCE(note,''), usd_rate")
 # everything a record consists of (what clearing moves to the trash and restore brings back)
-_DATA = "user_id, amount, description, category, created_at, kind, currency, orig_amount, rate, tags, note"
+_DATA = "user_id, amount, description, category, created_at, kind, currency, orig_amount, rate, tags, note, usd_rate"
 
 
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
         self._conn: aiosqlite.Connection | None = None
+        self.usd_rate = None  # async () -> base currency per 1 dollar, or None; set by the application
 
     async def connect(self) -> None:
         if self.path != ":memory:":
@@ -181,7 +183,8 @@ class Database:
             if col not in cols:
                 await self._conn.execute(f"ALTER TABLE expenses ADD COLUMN {col} {typ}")
         for table, col, typ in (("expenses", "tags", "TEXT"), ("expenses", "note", "TEXT"), ("trash", "tags", "TEXT"),
-                                ("trash", "note", "TEXT"), ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
+                                ("trash", "note", "TEXT"), ("expenses", "usd_rate", "REAL"),
+                                ("trash", "usd_rate", "REAL"), ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
                                 ("user_settings", "last_digest", "TEXT")):
             cur = await self._conn.execute(f"PRAGMA table_info({table})")
             if col not in [r[1] for r in await cur.fetchall()]:
@@ -204,12 +207,15 @@ class Database:
     # --- records -------------------------------------------------------------
     async def add(self, user_id: int, amount: float, description: str, category: str,
                   when: datetime | None = None, kind: str = "expense", currency: str | None = None,
-                  orig_amount: float | None = None, rate: float | None = None, tags: str = "", note: str = "") -> int:
+                  orig_amount: float | None = None, rate: float | None = None, tags: str = "", note: str = "",
+                  usd_rate: float | None = None) -> int:
+        if usd_rate is None and kind in ("saving", "unsave"):
+            usd_rate = rate if currency == "USD" and rate else await self._usd_today()
         when = when or datetime.now(timezone.utc)
         cur = await self.conn.execute(
-            f"INSERT INTO expenses({_DATA}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            f"INSERT INTO expenses({_DATA}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (user_id, amount, description, category, when.astimezone(timezone.utc).isoformat(timespec="seconds"), kind,
-             currency, orig_amount, rate, tags, note),
+             currency, orig_amount, rate, tags, note, usd_rate),
         )
         await self.conn.commit()
         return cur.lastrowid
@@ -243,6 +249,8 @@ class Database:
         cur = await self.conn.execute(
             "UPDATE expenses SET category=?, kind=? WHERE id=? AND user_id=?", (category, kind, rec_id, user_id))
         await self.conn.commit()
+        if cur.rowcount and kind in ("saving", "unsave"):
+            await self._fill_usd_rate(user_id, rec_id)
         return cur.rowcount > 0
 
     # --- statistics ----------------------------------------------------------
@@ -281,6 +289,26 @@ class Database:
             "SUM(CASE kind WHEN 'saving' THEN amount ELSE -amount END) "
             "FROM expenses WHERE user_id=? AND kind IN ('saving','unsave') GROUP BY currency", (user_id,))
         return [(c, float(q), float(cost)) for c, q, cost in await cur.fetchall() if abs(q) > 1e-9]
+
+    async def usd_costs(self, user_id: int) -> dict[str | None, tuple[float, float]]:
+        """Per currency: (dollars paid, as of the day of each move; base-currency part with no known dollar rate)."""
+        cur = await self.conn.execute(
+            "SELECT currency, "
+            "SUM(CASE WHEN usd_rate>0 THEN (CASE kind WHEN 'saving' THEN amount ELSE -amount END)/usd_rate ELSE 0 END), "
+            "SUM(CASE WHEN usd_rate>0 THEN 0 ELSE (CASE kind WHEN 'saving' THEN amount ELSE -amount END) END) "
+            "FROM expenses WHERE user_id=? AND kind IN ('saving','unsave') GROUP BY currency", (user_id,))
+        return {c: (float(dollars), float(rest)) for c, dollars, rest in await cur.fetchall()}
+
+    async def _usd_today(self) -> float | None:
+        return await self.usd_rate() if self.usd_rate else None
+
+    async def _fill_usd_rate(self, user_id: int, rec_id: int) -> None:
+        """A record turned into a piggy bank move gets the dollar rate it did not need before."""
+        rate = await self._usd_today()
+        if rate:
+            await self.conn.execute("UPDATE expenses SET usd_rate=? WHERE id=? AND user_id=? AND usd_rate IS NULL",
+                                    (rate, rec_id, user_id))
+            await self.conn.commit()
 
     # --- repeating payments --------------------------------------------------
     async def add_recurring(self, user_id: int, *, amount: float, description: str, category: str, kind: str,
@@ -696,6 +724,8 @@ class Database:
             if rate is not None:  # a corrected rate re-prices the original sum
                 fields["rate"] = rate
                 fields["amount"] = round(row.orig_amount * rate, 2)
+                if row.currency == "USD":
+                    fields["usd_rate"] = rate
             elif amount is not None and row.rate:  # a corrected total keeps the rate, adjusts the original sum
                 fields["orig_amount"] = round(amount / row.rate, 4)
         sets = [f"{k}=?" for k, v in fields.items() if v is not None]
@@ -704,6 +734,8 @@ class Database:
         args = [v for v in fields.values() if v is not None] + [rec_id, user_id]
         cur = await self.conn.execute(f"UPDATE expenses SET {', '.join(sets)} WHERE id=? AND user_id=?", args)
         await self.conn.commit()
+        if cur.rowcount and kind in ("saving", "unsave"):
+            await self._fill_usd_rate(user_id, rec_id)
         return cur.rowcount > 0
 
     # --- export --------------------------------------------------------------

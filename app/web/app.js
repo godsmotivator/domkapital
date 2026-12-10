@@ -261,7 +261,7 @@ async function removeRecord(r) {
     closeSheet(); haptic("success"); refresh(true);
     toast("Удалено", "Отменить", async () => {
       await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
-        rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
+        rate: r.rate, usd_rate: r.usd_rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
       refresh(true);
     });
   } catch (e) { toast("Не получилось удалить"); }
@@ -948,13 +948,16 @@ async function loadPiggy(quiet) {
         // a holding is never priced in itself: dollars viewed «in dollars» are shown in lari
         const q = h.code === chosen.code ? quote(board, "GEL") : chosen;
         const inQ = lari => lari / q.value;
+        // in dollars the purchase keeps the dollar rate of its own day
+        const paid = q.code === "USD" && h.cost_usd != null ? h.cost_usd : inQ(h.cost);
+        const gain = h.value != null ? inQ(h.value) - paid : 0;
         const row = el("div", "rec"), main = el("div", "main");
         main.append(el("div", "d", fmt(h.qty) + " " + curName(h)),
-          el("div", "m", (h.rate ? "курс " + q.show(inQ(h.rate)) + " · " + h.source : "курс сейчас недоступен") + " · вложено " + q.show(inQ(h.cost))));
+          el("div", "m", (h.rate ? "курс " + q.show(inQ(h.rate)) + " · " + h.source : "курс сейчас недоступен") + " · вложено " + q.show(paid)));
         const right = el("div", "a"); right.style.textAlign = "right";
         if (h.value != null) {
           right.append(document.createTextNode(q.show(inQ(h.value))));
-          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + q.show(inQ(Math.abs(h.pnl))));
+          const p = el("div", "m " + (gain >= 0 ? "pos" : "neg"), (gain >= 0 ? "+" : "−") + q.show(Math.abs(gain)));
           p.style.fontSize = "12px"; right.append(p);
         } else right.textContent = "—";
         row.append(el("div", "ico", h.crypto ? "🪙" : "💵"), main, right); hc.append(row);
