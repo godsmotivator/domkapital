@@ -207,7 +207,7 @@ async def test_savings_and_foreign_currency_through_api(client):
     r = await c.post("/api/records", headers=H(), json={"amount": 30, "kind": "unsave"})
     assert r.status == 200
     s = await (await c.get("/api/summary?period=all", headers=H())).json()
-    assert s["balance"] == 0
+    assert s["balance"] == -130
     assert (await (await c.get("/api/piggy", headers=H())).json())["total"] == 130
     recs = (await (await c.get("/api/records?kind=saving&period=all", headers=H())).json())["records"]
     assert len(recs) == 3
@@ -355,9 +355,10 @@ async def test_piggy_bank_stays_out_of_everything_but_its_own_view(client):
     await c.post("/api/records", headers=H(), json={"text": "+100 зарплата и кофе 8"})
     await c.post("/api/records", headers=H(), json={"amount": 500, "kind": "saving"})
     s = await (await c.get("/api/summary?period=all", headers=H())).json()
-    assert s["balance"] == 92 and "saved" not in s and "savings_total" not in s
+    assert s["balance"] == -408 and "saved" not in s and "savings_total" not in s
     history = await (await c.get("/api/records?period=all", headers=H())).json()
     assert history["totals"]["count"] == 2 and all(r["kind"] != "saving" for r in history["records"])
     assert [r.kind for r in await db.last(5, 10, piggy=False)].count("saving") == 0
     assert (await (await c.post("/api/clear", headers=H(), json={})).json())["count"] == 2
     assert (await (await c.get("/api/piggy", headers=H())).json())["total"] == 500   # untouched
+    assert (await (await c.get("/api/summary?period=all", headers=H())).json())["balance"] == -500

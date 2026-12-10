@@ -37,5 +37,5 @@ async def test_balance_is_money_on_hand():
     await db.add(5, 52, "продукты", "Продукты")
     await db.add(5, 20, "в копилку", "Копилка", kind="saving")
     await db.add(5, 5, "из копилки", "Из копилки", kind="unsave")
-    assert await db.balance(5) == 108.0          # the piggy bank does not take part
+    assert await db.balance(5) == 93.0           # money moved to the piggy bank leaves the balance
     await db.close()

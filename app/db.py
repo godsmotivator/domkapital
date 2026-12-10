@@ -448,9 +448,9 @@ class Database:
         return True
 
     async def balance(self, user_id: int, until_iso: str = "9999-12-31") -> float:
-        """All income minus all expenses by that moment. The piggy bank is counted separately and never here."""
+        """Money on hand by that moment: income minus expenses minus what was moved into the piggy bank."""
         cur = await self.conn.execute(
-            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'expense' THEN -amount ELSE 0 END),0) "
+            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount ELSE -amount END),0) "
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         return round(float((await cur.fetchone())[0]), 2)
 
