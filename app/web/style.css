@@ -211,9 +211,17 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .chipsline .chips { flex-wrap: nowrap; }
 #page-rates .rec .d { text-transform: none; }
 .calc { margin-top: 12px; }
-.calc input, .calc select { width: 100%; border: 0; background: var(--bg); color: var(--text); border-radius: 10px; padding: 10px; font-size: 16px; min-width: 0; }
+.calc input { width: 100%; border: 0; background: var(--bg); color: var(--text); border-radius: 10px; padding: 10px; font-size: 16px; min-width: 0; }
 .calc input { margin-top: 10px; font-size: 22px; font-weight: 600; }
 .calcpair { display: grid; grid-template-columns: 1fr 44px 1fr; gap: 6px; margin-top: 8px; }
 .calcpair .swap { border: 0; background: var(--bg); color: var(--accent); border-radius: 10px; font-size: 18px; }
 .calcres { font-size: 28px; font-weight: 700; margin-top: 12px; overflow-wrap: anywhere; }
 .calc .m { color: var(--hint); font-size: 13px; }
+.cursel { width: 100%; min-width: 0; border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 11px 30px 11px 12px; font-size: 16px; text-align: left; white-space: nowrap; overflow: hidden; position: relative; }
+.cursel::after { content: "▾"; position: absolute; right: 12px; color: var(--hint); }
+.calc .cursel { background: var(--bg); }
+.pick-bg { z-index: 30; }
+.rec.cur .ico { font-weight: 700; font-size: 17px; background: var(--bg); }
+.rec.cur .ico.coin { background: rgba(245, 166, 35, .18); color: #d98a00; border-radius: 50%; }
+.rec.cur .d { text-transform: none; }
+.rec.cur .tick { color: var(--accent); font-weight: 700; width: 18px; text-align: right; }

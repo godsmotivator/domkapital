@@ -823,7 +823,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         digest, _ = await db.digest_state(request["uid"])
         return web.json_response({"timezone": tz.key, "timezones": zones, "currency": settings.currency,
                                   "digest": digest, "role": request["role"],
-                                  "currencies": [{"code": c, "symbol": s} for c, s in SYMBOLS.items()]})
+                                  "currencies": [{"code": c, "symbol": s, "name": NAMES.get(c, c), "crypto": c in CRYPTO}
+                                                 for c, s in SYMBOLS.items()]})
 
     @routes.post("/api/settings")
     async def post_settings(request: web.Request):

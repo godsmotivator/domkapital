@@ -84,12 +84,54 @@ function openSheet(build) {
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeSheet); }
 }
 function closeSheet() {
+  closePick();
   $("sheetBg").classList.remove("on");
   if (tg && tg.BackButton) { tg.BackButton.offClick(closeSheet); tg.BackButton.hide(); }
 }
 $("sheetBg").onclick = e => { if (e.target === $("sheetBg")) closeSheet(); };
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 
+/* our own currency list instead of the phone's: ordinary money and crypto apart */
+function closePick() { document.querySelectorAll(".pick-bg").forEach(x => x.remove()); }
+function openCurList(list, chosen, onPick) {
+  closePick();
+  const bg = el("div", "sheet-bg pick-bg on"), sh = el("div", "sheet");
+  sh.append(el("div", "grab"), el("h3", "", "Выберите валюту"));
+  for (const [title, crypto] of [["Валюты", false], ["Криптовалюта", true]]) {
+    const part = list.filter(c => !!c.crypto === crypto); if (!part.length) continue;
+    sh.append(el("div", "label", (crypto ? "🪙 " : "💵 ") + title));
+    const card = el("div", "card flush");
+    for (const c of part) {
+      const row = el("button", "rec cur" + (c.code === chosen ? " on" : "")); row.type = "button";
+      const main = el("div", "main"); main.append(el("div", "d", c.name || c.code), el("div", "m", c.code));
+      const mark = c.symbol && c.symbol.length <= 2 ? c.symbol : c.code[0];
+      row.append(el("div", "ico" + (crypto ? " coin" : ""), mark), main, el("div", "tick", c.code === chosen ? "✓" : ""));
+      row.onclick = () => { haptic("tap"); bg.remove(); onPick(c.code); };
+      card.append(row);
+    }
+    sh.append(card);
+  }
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  bg.append(sh); document.body.append(bg);
+  const on = sh.querySelector(".cur.on"); if (on) on.scrollIntoView({block: "center"});
+}
+/* looks like a select and has `.value` and `.onchange` like one; `base` is the value that stands for lari */
+function curPicker(value, {base = "GEL", list = ensureCurrencies} = {}) {
+  const b = el("button", "cursel"); b.type = "button";
+  let v = value, items = [];
+  const code = () => v === base ? "GEL" : v;
+  const paint = () => {
+    const c = items.find(x => x.code === code()) || {code: code(), symbol: code() === "GEL" ? S.cur : ""};
+    b.textContent = (c.symbol && c.symbol !== c.code ? c.symbol + " " : "") + c.code;
+  };
+  Object.defineProperty(b, "value", {get: () => v, set: x => { v = x; paint(); }});
+  const ready = list().then(l => { items = l; paint(); });
+  b.onclick = async () => {
+    await ready;
+    openCurList(items, code(), picked => { b.value = picked === "GEL" ? base : picked; if (b.onchange) b.onchange(); });
+  };
+  paint(); return b;
+}
 function field(label, input, cls) {
   const l = el("label", "field" + (cls ? " " + cls : "")); l.append(el("span", "", label), input); return l;
 }
@@ -383,12 +425,11 @@ function formMode(box, presetKind) {
   const catBox = el("div"); const drawCats = () => { catBox.replaceChildren(el("div", "hint", "Категория"), catChips(cat, c => cat = c)); };
   drawCats();
   // currency: «₾» is the base; any other asks for a rate (optional, the market rate is filled in otherwise)
-  const curSel = el("select"); curSel.append(new Option(S.cur + " (основная)", "GEL"));
+  const curSel = curPicker("GEL");
   const rate = input("text", "", {inputMode: "decimal", placeholder: "авто"});
   const rateField = field("Курс", rate); rateField.hidden = true;
   const curField = field("Валюта", curSel);
   const row = el("div", "rate-row"); row.append(curField, rateField);
-  ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => curSel.append(new Option(curName(c), c.code))));
   const sym = () => { const c = (S.currencies || []).find(x => x.code === curSel.value); return c ? c.symbol : S.cur; };
   curSel.onchange = async () => {
     const foreign = curSel.value !== "GEL";
@@ -656,13 +697,9 @@ function calcCard(board) {
   const card = el("div", "card calc"), c = S.calc, result = el("div", "calcres"), one = el("div", "m");
   const amount = input("text", c.amount, {inputMode: "decimal", placeholder: "0"});
   const unit = code => board.rates.find(r => r.code === code);
-  const picker = code => {
-    const s = el("select");
-    for (const r of board.rates) s.append(new Option(r.symbol && r.symbol !== r.code ? r.symbol + " " + r.code : r.code, r.code));
-    s.value = code; return s;
-  };
   if (!unit(c.from)) c.from = board.rates[0].code;
   if (!unit(c.to)) c.to = board.rates[0].code;
+  const picker = code => curPicker(code, {list: () => Promise.resolve(board.rates)});
   const from = picker(c.from), to = picker(c.to);
   const count = () => {
     c.amount = amount.value; c.from = from.value; c.to = to.value;
@@ -814,8 +851,7 @@ function openBill(b, after) {
     sh.append(el("h3", "", b ? "Оплата" : "Новая оплата"));
     const name = input("text", b ? b.name : "", {maxLength: 60, placeholder: "Например: интернет"});
     const amount = input("text", b ? b.amount : "", {inputMode: "decimal", placeholder: "0"});
-    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
-    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))); cur.value = b && b.currency || ""; });
+    const cur = curPicker(b && b.currency || "", {base: ""});
     const date = input("date", b ? b.due_date : (S.today || new Date().toISOString().slice(0, 10)));
     const rep = el("select");
     for (const [v, t] of [["", "Разово"], ["month", "Каждый месяц"], ["week", "Каждую неделю"], ["year", "Каждый год"]]) rep.append(new Option(t, v));
@@ -889,8 +925,7 @@ function openDebt(d) {
     }
     const person = input("text", "", {maxLength: 40, placeholder: "Имя"});
     const amount = input("text", "", {inputMode: "decimal", placeholder: "0"});
-    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
-    ensureCurrencies().then(list => list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))));
+    const cur = curPicker("", {base: ""});
     const due = input("date", "");
     const row = el("div", "rate-row"); row.append(field("Сумма", amount), field("Валюта", cur));
     const moved = el("input"); moved.type = "checkbox"; moved.checked = true;
@@ -1019,8 +1054,7 @@ function openGoal(g) {
   openSheet(sh => {
     sh.append(el("h3", "", "Цель копилки"));
     const amount = input("text", g ? g.amount : "", {inputMode: "decimal", placeholder: "Например: 2000"});
-    const cur = el("select"); cur.append(new Option(S.cur + " (основная)", ""));
-    ensureCurrencies().then(list => { list.filter(c => c.code !== "GEL").forEach(c => cur.append(new Option(curName(c), c.code))); cur.value = g && g.currency || ""; });
+    const cur = curPicker(g && g.currency || "", {base: ""});
     const due = input("date", g && g.due_date || "");
     const row = el("div", "rate-row"); row.append(field("Накопить", amount), field("Валюта", cur));
     sh.append(row, field("К какой дате (необязательно)", due));
@@ -1217,7 +1251,7 @@ function refresh(quiet) {
 /* the app stays open while records are added in the chat: refresh when it comes back and every 15 s */
 let autoBusy = false;
 async function autoRefresh() {
-  if (document.hidden || autoBusy || S.page === "more" || $("sheetBg").classList.contains("on")) return;
+  if (document.hidden || autoBusy || S.page === "more" || $("sheetBg").classList.contains("on") || document.querySelector(".pick-bg")) return;
   autoBusy = true;
   try { await refresh(true); } finally { autoBusy = false; }
 }
