@@ -27,7 +27,7 @@ from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
 from .offsite import owner_copy
-from .outlook import goal_progress, upcoming
+from .outlook import goal_progress
 from .scheduler import BACKUP_CAPTION, run_forever
 from .security import RateLimiter, private_files
 from .tags import extract_meta

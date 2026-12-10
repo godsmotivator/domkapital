@@ -198,8 +198,6 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .recdel { border: 0; background: none; color: var(--hint); font-size: 16px; padding: 10px 2px 10px 8px; opacity: .75; white-space: nowrap; }
 .recdel.sure { background: var(--red); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 13px; opacity: 1; }
 .billseg { margin: 12px 0; }
-.freeline { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
-.freeline.short, .freeline.short b { color: var(--red); }
 .goal { display: block; width: 100%; text-align: left; border: 0; margin-top: 12px; }
 .goal .m { color: var(--hint); font-size: 13px; margin-top: 4px; }
 .goal .track { margin-top: 8px; }

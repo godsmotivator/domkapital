@@ -471,12 +471,6 @@ function renderOverview(s, recent) {
   if (chips.children.length) hero.append(chips);
   root.append(hero);
 
-  const up = s.upcoming, balanceCard = root.querySelector(".hero");
-  if (up && up.total && balanceCard && !S.back) {
-    const line = el("div", "freeline" + (up.free < 0 ? " short" : ""));
-    line.append(el("span", "", up.free < 0 ? "Не хватает на оплаты" : "Свободно после оплат"), el("b", "", money(Math.abs(up.free))));
-    balanceCard.append(line, el("div", "hint", "Оплатить за " + up.days + " дней: " + money(up.total) + (up.unknown ? " (часть без курса не посчитана)" : "")));
-  }
   if (s.bills_due && s.bills_due.length) {
     root.append(el("div", "label", "Пора оплатить"));
     const card = el("div", "card flush");

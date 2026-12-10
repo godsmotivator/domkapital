@@ -6,7 +6,7 @@ import pytest
 from app.db import Database
 from app.debts import match_repayment, parse_debt
 from app.offsite import owner_copy
-from app.outlook import goal_progress, upcoming
+from app.outlook import goal_progress
 from app.scheduler import tick
 from tests.test_access import OWNER, SETTINGS, w  # noqa: F401  (fixture)
 from tests.test_api import H, client  # noqa: F401  (fixture)
@@ -65,7 +65,7 @@ async def test_balance_follows_debts_and_double_press_is_harmless():
     await db.close()
 
 
-async def test_upcoming_and_goal():
+async def test_goal_progress():
     db = Database(":memory:")
     await db.connect()
 
@@ -74,12 +74,6 @@ async def test_upcoming_and_goal():
             return (2.5, "t")
 
     now = datetime(2026, 12, 10, 8, tzinfo=timezone.utc)
-    await db.add(5, 12, "зарплата", "Доход", kind="income")
-    await db.add_bill(5, "интернет", 50, "Связь", "2026-12-13", "month")
-    await db.add_bill(5, "подписка", 20, "Прочее", "2026-12-17", "month", "USD")
-    await db.add_bill(5, "спорт", 10, "Прочее", "2026-12-11", "week")
-    month = await upcoming(db, Rates(), "Etc/GMT-4", 5, days=30, now=now)
-    assert month["total"] == 50 + 50 + 50 and month["free"] == 12 - 150        # weekly one counted 5 times
     await db.add(5, 500, "в копилку", "Копилка", kind="saving")
     assert await goal_progress(db, Rates(), "Etc/GMT-4", 5, now=now) is None
     await db.set_goal(5, 800, "USD", "2027-06-10")
@@ -105,15 +99,14 @@ async def test_owner_copy_has_only_the_owners_data(tmp_path):
     await db.close()
 
 
-async def test_weekly_copy_shortage_warning_and_debt_reminder_are_sent_once(w):
+async def test_weekly_copy_and_debt_reminder_are_sent_once(w):
     from aiogram.methods import SendDocument
-    await w.db.add_bill(5, "интернет", 50, "Связь", "2026-12-13", "month")
     await w.db.add_debt(5, "Гиоргию", 10, "them", due_date="2026-12-11", moved=False)
     now = datetime(2026, 12, 11, 8, tzinfo=timezone.utc)
     await tick(w.bot, w.db, SETTINGS, None, now)
     await tick(w.bot, w.db, SETTINGS, None, now)
     texts = w.session.to(5)
-    assert sum("не хватает" in t for t in texts) == 1 and sum("Должны вернуть вам" in t for t in texts) == 1
+    assert sum("Должны вернуть вам" in t for t in texts) == 1
     assert sum(isinstance(m, SendDocument) and m.chat_id == 5 for m in w.session.calls) == 1
 
 
@@ -140,8 +133,6 @@ async def test_debts_and_goal_through_api(client):
     assert (await c.delete(f"/api/debts/{did}", headers=H())).status == 200 and await db.balance(5) == 0
     assert (await c.put("/api/goal", headers=H(), json={"amount": 100})).status == 200
     assert (await (await c.get("/api/piggy", headers=H())).json())["goal"]["left"] == 100
-    s = await (await c.get("/api/summary?period=day", headers=H())).json()
-    assert s["upcoming"]["total"] == 0
     assert (await c.delete("/api/goal", headers=H())).status == 200
 
 

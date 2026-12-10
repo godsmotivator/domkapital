@@ -12,7 +12,6 @@ from . import debts
 from .access import Access
 from .bills import due_reminders
 from .offsite import owner_copy
-from .outlook import upcoming
 from .tz import user_tz
 from .security import daily_backup
 from .config import Settings
@@ -63,7 +62,6 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
             text="✅ Отдал" if mine else "✅ Вернули", callback_data=f"dpay:{d['id']}:{d['remaining']}")]])
         if await _send(bot, access, user_id, text, reply_markup=kb):
             await db.mark_debt_reminded(d["id"], day)
-    await shortages(bot, db, settings, access, rates, moment)
     await offsite_backups(bot, db, settings, moment)
     for user_id, week, text in await due_digests(db, settings, now):
         if await _send(bot, access, user_id, text):
@@ -72,24 +70,6 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
 
 def _n(v: float) -> str:
     return f"{v:,.2f}".replace(",", " ").rstrip("0").rstrip(".")
-
-
-async def shortages(bot: Bot, db: Database, settings: Settings, access: Access, rates, now: datetime) -> None:
-    """Warn once when the coming week's payments are bigger than the balance."""
-    for user_id in sorted(set(await db.bill_users()) | set(await db.debt_users())):
-        if now.astimezone(await user_tz(db, settings.timezone, user_id)).hour < 10:
-            continue
-        ahead = await upcoming(db, rates, settings.timezone, user_id, days=7, now=now)
-        if ahead["free"] >= 0 or not ahead["total"]:
-            continue
-        key = "short:" + ",".join(ahead["keys"])
-        if await db.noticed(user_id, key):
-            continue
-        cur = settings.currency
-        if await _send(bot, access, user_id,
-                       f"⚠️ Денег на ближайшие оплаты не хватает.\nНужно за 7 дней: {_n(ahead['total'])} {cur}, "
-                       f"на счету: {_n(ahead['balance'])} {cur}.\nНе хватает: {_n(-ahead['free'])} {cur}."):
-            await db.mark_noticed(user_id, key)
 
 
 async def offsite_backups(bot: Bot, db: Database, settings: Settings, now: datetime) -> None:

@@ -34,7 +34,7 @@ from .recurring import create_rules, describe, parse_command, rule_from_record, 
 from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
 from .security import HEADERS, Alarm, RateLimiter, content_policy
-from .outlook import goal_progress, upcoming
+from .outlook import goal_progress
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
@@ -298,7 +298,6 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "currency": settings.currency, "period": period, "back": -offset, "label": label,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
-            "upcoming": {k: v for k, v in (await upcoming(db, rates, settings.timezone, uid)).items() if k != "keys"},
             "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
