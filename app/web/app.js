@@ -17,6 +17,7 @@ const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл
 const S = {
   page: "overview", period: "day", back: 0, custom: [], saved: {overview: {period: "day", back: 0}, history: {period: "month", back: 0}}, sum: null, cur: "₾", cats: [], today: null,
   view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
+  calc: {amount: "100", from: localStorage.getItem("calcFrom") || "USD", to: localStorage.getItem("calcTo") || "GEL"},
   rateTab: "fiat", rateIn: {fiat: localStorage.getItem("rateFiat") || "GEL", crypto: localStorage.getItem("rateCrypto") || "USD"},
   hist: {q: "", kind: "", category: "", from: "", to: "", min: "", max: "", adv: false, totals: null, items: [], more: false, loading: false}, currencies: null,
 };
@@ -650,9 +651,38 @@ function quoteChips(board, chosen, onPick) {
 function pickQuote(kind, code) {
   S.rateIn[kind] = code; localStorage.setItem(kind === "fiat" ? "rateFiat" : "rateCrypto", code); refresh();
 }
+/* converts as you type, any currency or coin into any other */
+function calcCard(board) {
+  const card = el("div", "card calc"), c = S.calc, result = el("div", "calcres"), one = el("div", "m");
+  const amount = input("text", c.amount, {inputMode: "decimal", placeholder: "0"});
+  const unit = code => board.rates.find(r => r.code === code);
+  const picker = code => {
+    const s = el("select");
+    for (const r of board.rates) s.append(new Option(r.symbol && r.symbol !== r.code ? r.symbol + " " + r.code : r.code, r.code));
+    s.value = code; return s;
+  };
+  if (!unit(c.from)) c.from = board.rates[0].code;
+  if (!unit(c.to)) c.to = board.rates[0].code;
+  const from = picker(c.from), to = picker(c.to);
+  const count = () => {
+    c.amount = amount.value; c.from = from.value; c.to = to.value;
+    localStorage.setItem("calcFrom", c.from); localStorage.setItem("calcTo", c.to);
+    const a = unit(c.from), b = unit(c.to), n = num(c.amount), k = a.value / b.value;
+    result.textContent = n >= 0 ? price(n * k) + " " + b.symbol : "—";
+    one.textContent = "1 " + a.code + " = " + price(k) + " " + b.code;
+  };
+  const swap = el("button", "swap", "⇄"); swap.type = "button"; swap.setAttribute("aria-label", "Поменять местами");
+  swap.onclick = () => { haptic("tap"); [from.value, to.value] = [to.value, from.value]; count(); };
+  amount.oninput = count; from.onchange = to.onchange = count;
+  const pair = el("div", "calcpair"); pair.append(from, swap, to);
+  card.append(el("div", "d", "🧮 Калькулятор"), amount, pair, result, one);
+  count(); return card;
+}
 async function loadRates(quiet) {
   try {
     const board = await api("/api/rates");
+    // the background refresh must not rebuild the page under the user's fingers
+    if (quiet && document.activeElement && document.activeElement.closest(".calc")) return;
     const tab = S.rateTab, chosen = S.rateIn[tab], q = quote(board, chosen);
     const key = "rates|" + tab + chosen + JSON.stringify(board);
     if (quiet && key === S.lastKey) return;
@@ -664,7 +694,7 @@ async function loadRates(quiet) {
       b.onclick = () => { S.rateTab = k; refresh(); };
       seg.append(b);
     }
-    root.append(seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
+    root.append(calcCard(board), seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
     const card = el("div", "card flush");
     for (const r of board.rates.filter(r => r.crypto === (tab === "crypto") && r.code !== q.code)) {
       const row = el("div", "rec"), main = el("div", "main"), right = el("div", "a");
