@@ -115,7 +115,7 @@ input, select { font: inherit; color: var(--text); }
 
 /* bottom nav + fab */
 .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--bg); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
-.nav .in { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr 64px 1fr 1fr 1fr; align-items: center; }
+.nav .in { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr 1fr 64px 1fr 1fr 1fr; align-items: center; }
 .nav button.tab { border: 0; background: none; padding: 8px 0 7px; color: var(--hint); font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .nav button.tab span:first-child { font-size: 20px; filter: grayscale(1); opacity: .7; }
 .nav button.tab.on { color: var(--accent); }
@@ -202,3 +202,11 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .goal .m { color: var(--hint); font-size: 13px; margin-top: 4px; }
 .goal .track { margin-top: 8px; }
 .checkline { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.chips { display: flex; gap: 6px; overflow-x: auto; margin: 8px 0; padding-bottom: 2px; }
+.chips button { flex: none; border: 0; background: var(--card); color: var(--hint); border-radius: 10px; padding: 7px 11px; font-size: 13px; }
+.chips button.on { background: var(--accent); color: var(--accent-text); }
+.chipsline { display: flex; align-items: center; gap: 8px; }
+.chipsline .lead { color: var(--hint); font-size: 13px; flex: none; }
+.chipsline .chips { flex: 1; min-width: 0; }
+.chipsline .chips { flex-wrap: nowrap; }
+#page-rates .rec .d { text-transform: none; }

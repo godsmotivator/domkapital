@@ -18,6 +18,10 @@ class FakeRates:
     async def get(self, code):
         return None if code == "KZT" else (2.5, "курс НБГ")
 
+    async def board(self):
+        return [{"code": "USD", "value": 2.5, "change": None, "source": "курс НБГ"},
+                {"code": "SOL", "value": 250.0, "change": -1.5, "source": "курс CoinGecko"}]
+
 TOKEN = "123456:TEST"
 
 
@@ -362,3 +366,11 @@ async def test_piggy_moves_are_listed_but_not_counted(client):
     assert (await (await c.post("/api/clear", headers=H(), json={})).json())["count"] == 2
     assert (await (await c.get("/api/piggy", headers=H())).json())["total"] == 500   # untouched
     assert (await (await c.get("/api/summary?period=all", headers=H())).json())["balance"] == -500
+
+
+async def test_rate_board(client):
+    c, _ = client
+    assert (await c.get("/api/rates")).status == 404                 # nothing without Telegram's signature
+    j = await (await c.get("/api/rates", headers=H())).json()
+    assert [r["code"] for r in j["rates"]] == ["GEL", "USD", "SOL"]
+    assert j["rates"][2]["crypto"] and j["rates"][2]["name"] == "Solana" and j["rates"][1]["symbol"] == "$"

@@ -25,7 +25,7 @@ from . import bills, debts
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
-from .currencies import SYMBOLS
+from .currencies import CRYPTO, NAMES, SYMBOLS
 from .config import Settings
 from .db import Database, Row
 from .llm import LLMClient
@@ -785,6 +785,16 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             except Exception as e:
                 log.warning("Could not remove the menu button: %s", e)
         return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    @routes.get("/api/rates")
+    async def rate_board(request: web.Request):
+        if rates is None:
+            return web.json_response({"error": "unavailable"}, status=503)
+        rows = [{**row, "symbol": SYMBOLS[row["code"]], "name": NAMES.get(row["code"], row["code"]),
+                 "crypto": row["code"] in CRYPTO} for row in await rates.board() if row["code"] != "GEL"]
+        gel = {"code": "GEL", "symbol": SYMBOLS["GEL"], "name": NAMES["GEL"], "value": 1.0, "change": None,
+               "source": "", "crypto": False}
+        return web.json_response({"base": "GEL", "rates": [gel, *rows]})
 
     @routes.get("/api/rate")
     async def get_rate(request: web.Request):

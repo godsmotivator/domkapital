@@ -9,6 +9,11 @@ SYMBOLS = {"GEL": "₾", "USD": "$", "EUR": "€", "GBP": "£", "RUB": "₽", "T
            "XRP": "XRP", "LTC": "Ł", "DOGE": "DOGE"}
 CRYPTO = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether", "USDC": "usd-coin", "TON": "the-open-network",
           "SOL": "solana", "BNB": "binancecoin", "XRP": "ripple", "LTC": "litecoin", "DOGE": "dogecoin"}
+NAMES = {"GEL": "Грузинский лари", "USD": "Доллар США", "EUR": "Евро", "GBP": "Фунт стерлингов",
+         "RUB": "Российский рубль", "TRY": "Турецкая лира", "UAH": "Украинская гривна", "KZT": "Казахстанский тенге",
+         "AMD": "Армянский драм", "AZN": "Азербайджанский манат", "BTC": "Bitcoin", "ETH": "Ethereum",
+         "USDT": "Tether", "USDC": "USD Coin", "TON": "Toncoin", "SOL": "Solana", "BNB": "BNB", "XRP": "XRP",
+         "LTC": "Litecoin", "DOGE": "Dogecoin"}
 SYMBOL_TO_CODE = {v: k for k, v in SYMBOLS.items()}
 BASE_BY_SYMBOL = {"₾": "GEL", "$": "USD", "€": "EUR", "₽": "RUB", "£": "GBP"}
 

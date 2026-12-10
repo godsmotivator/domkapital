@@ -17,6 +17,7 @@ const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл
 const S = {
   page: "overview", period: "day", back: 0, custom: [], saved: {overview: {period: "day", back: 0}, history: {period: "month", back: 0}}, sum: null, cur: "₾", cats: [], today: null,
   view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
+  rateTab: "fiat", rateIn: {fiat: localStorage.getItem("rateFiat") || "GEL", crypto: localStorage.getItem("rateCrypto") || "USD"},
   hist: {q: "", kind: "", category: "", from: "", to: "", min: "", max: "", adv: false, totals: null, items: [], more: false, loading: false}, currencies: null,
 };
 
@@ -628,6 +629,58 @@ function renderHistory() {
 let qTimer;
 $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
 
+/* ---------- rates ---------- */
+const QUOTES = ["USD", "GEL", "EUR", "RUB", "GBP", "TRY", "UAH", "KZT", "AMD", "AZN"];
+const price = n => Number(n).toLocaleString("ru-RU", Math.abs(n) < 1 ? {maximumSignificantDigits: 4} : {maximumFractionDigits: 2});
+/* the chosen quote currency: how many lari one unit costs and how to print it */
+function quote(board, code) {
+  const q = board && board.rates.find(r => r.code === code) || {code: "GEL", symbol: S.cur, value: 1};
+  return {...q, show: n => price(n) + " " + q.symbol};
+}
+function quoteChips(board, chosen, onPick) {
+  const line = el("div", "chipsline"), box = el("div", "chips");
+  for (const code of QUOTES) {
+    const c = board.rates.find(r => r.code === code); if (!c) continue;
+    const b = el("button", code === chosen ? "on" : "", c.symbol === code ? code : c.symbol + " " + code); b.type = "button";
+    b.onclick = () => { haptic("tap"); onPick(code); };
+    box.append(b);
+  }
+  line.append(el("span", "lead", "Цены в"), box); return line;
+}
+function pickQuote(kind, code) {
+  S.rateIn[kind] = code; localStorage.setItem(kind === "fiat" ? "rateFiat" : "rateCrypto", code); refresh();
+}
+async function loadRates(quiet) {
+  try {
+    const board = await api("/api/rates");
+    const tab = S.rateTab, chosen = S.rateIn[tab], q = quote(board, chosen);
+    const key = "rates|" + tab + chosen + JSON.stringify(board);
+    if (quiet && key === S.lastKey) return;
+    S.lastKey = key;
+    const root = $("page-rates"); root.replaceChildren();
+    const seg = el("div", "seg billseg");
+    for (const [k, v] of [["fiat", "Валюты"], ["crypto", "Крипта"]]) {
+      const b = el("button", tab === k ? "on" : "", v);
+      b.onclick = () => { S.rateTab = k; refresh(); };
+      seg.append(b);
+    }
+    root.append(seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
+    const card = el("div", "card flush");
+    for (const r of board.rates.filter(r => r.crypto === (tab === "crypto") && r.code !== q.code)) {
+      const row = el("div", "rec"), main = el("div", "main"), right = el("div", "a");
+      main.append(el("div", "d", r.name), el("div", "m", "1 " + r.code));
+      right.style.textAlign = "right"; right.append(document.createTextNode(q.show(r.value / q.value)));
+      if (r.change != null) {
+        const ch = el("div", "m " + (r.change >= 0 ? "pos" : "neg"), (r.change >= 0 ? "▲ " : "▼ ") + fmt(Math.abs(r.change)) + "% за сутки");
+        ch.style.fontSize = "12px"; right.append(ch);
+      }
+      row.append(el("div", "ico", r.crypto ? "🪙" : r.symbol), main, right); card.append(row);
+    }
+    if (!card.children.length) card.append(el("div", "empty", "Курсы сейчас недоступны, попробуйте чуть позже."));
+    root.append(card, el("div", "hint", tab === "crypto" ? "Курсы CoinGecko, обновляются раз в 10 минут." : "Официальный курс Нацбанка Грузии; в других валютах пересчитан через лари."));
+  } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
+
 /* ---------- display currency ---------- */
 async function setView(code) {
   if (code === "GEL") S.view = {code, symbol: S.cur, rate: 1, source: ""};
@@ -871,9 +924,10 @@ async function ensureCategories() {
 /* ---------- piggy bank ---------- */
 async function loadPiggy(quiet) {
   try {
-    const [sum, rec] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100")]);
+    const [sum, rec, board] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100"),
+      api("/api/rates").catch(() => null)]);
     S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
-    const key = "piggy|" + JSON.stringify([sum, rec]);
+    const key = "piggy|" + S.rateIn.crypto + JSON.stringify([sum, rec, board]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;
     const root = $("page-piggy"); root.replaceChildren();
@@ -887,16 +941,20 @@ async function loadPiggy(quiet) {
     const foreign = sum.holdings.filter(h => h.code !== "GEL");
     if (foreign.length) {
       root.append(el("div", "label", "Состав и курсы"));
+      const chosen = quote(board, S.rateIn.crypto);
+      if (board) root.append(quoteChips(board, chosen.code, code => pickQuote("crypto", code)));
       const hc = el("div", "card flush");
       for (const h of foreign) {
+        // a holding is never priced in itself: dollars viewed «in dollars» are shown in lari
+        const q = h.code === chosen.code ? quote(board, "GEL") : chosen;
+        const inQ = lari => lari / q.value;
         const row = el("div", "rec"), main = el("div", "main");
         main.append(el("div", "d", fmt(h.qty) + " " + curName(h)),
-          el("div", "m", h.rate ? "курс " + fmt(Math.round(h.rate * 10000) / 10000) + " " + S.cur + " · " + h.source + " · вложено " + fmt(V(h.cost))
-                               : "курс сейчас недоступен · вложено " + money(h.cost)));
+          el("div", "m", (h.rate ? "курс " + q.show(inQ(h.rate)) + " · " + h.source : "курс сейчас недоступен") + " · вложено " + q.show(inQ(h.cost))));
         const right = el("div", "a"); right.style.textAlign = "right";
         if (h.value != null) {
-          right.append(document.createTextNode(money(h.value)));
-          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + fmt(V(Math.abs(h.pnl))) + " " + vsym());
+          right.append(document.createTextNode(q.show(inQ(h.value))));
+          const p = el("div", "m " + (h.pnl >= 0 ? "pos" : "neg"), (h.pnl >= 0 ? "+" : "−") + q.show(inQ(Math.abs(h.pnl))));
           p.style.fontSize = "12px"; right.append(p);
         } else right.textContent = "—";
         row.append(el("div", "ico", h.crypto ? "🪙" : "💵"), main, right); hc.append(row);
@@ -1086,7 +1144,7 @@ function setPage(p, target) {
   if (S.saved[S.page]) S.saved[S.page] = {period: S.period, back: S.back};
   if (S.saved[p]) { const t = target || S.saved[p]; S.period = t.period; S.back = t.back; S.sum = null; }
   S.page = p;
-  for (const id of ["overview", "history", "bills", "piggy", "limits", "more"]) $("page-" + id).hidden = id !== p;
+  for (const id of ["overview", "history", "bills", "piggy", "rates", "limits", "more"]) $("page-" + id).hidden = id !== p;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.dataset.page === p));
   $("top").hidden = !(p === "overview" || p === "history");
   window.scrollTo(0, 0); refresh();
@@ -1116,6 +1174,7 @@ function refresh(quiet) {
   renderHeader();
   if (S.page === "more") return quiet === true ? Promise.resolve() : renderMore();
   if (S.page === "piggy") return loadPiggy(quiet === true);
+  if (S.page === "rates") return loadRates(quiet === true);
   if (S.page === "bills") return loadBills(quiet === true);
   const jobs = [loadSummary(quiet === true)];
   if (S.page === "history") { if (quiet !== true) renderFilters(); jobs.push(loadHistory(true, quiet === true)); }

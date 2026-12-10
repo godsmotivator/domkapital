@@ -23,6 +23,7 @@ class RateService:
         self.ttl = ttl
         self._cache: dict[str, tuple[float, float, str]] = {}
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=10))
+        self._board: tuple[float, list[dict]] | None = None
 
     async def get(self, code: str) -> tuple[float, str] | None:
         code = code.upper()
@@ -46,6 +47,61 @@ class RateService:
             return (hit[1], hit[2] + " (устарел)") if hit else None
         self._cache[code] = (time.time(), *result)
         return result
+
+    async def board(self, ttl: int = 600) -> list[dict]:
+        """Every known currency at once for the «Курс» page: [{code, value (base per unit), change, source}].
+        One request per source; `change` is the 24 hour move in percent, known for crypto only."""
+        if self._board and time.time() - self._board[0] < ttl:
+            return self._board[1]
+        fiat = [c for c in SYMBOLS if c not in CRYPTO and c != self.base]
+        found: dict[str, tuple[float, str, float | None]] = {}
+        try:
+            async with self._client_factory() as client:
+                if self.base == "GEL":
+                    r = await client.get(NBG_URL)
+                    if r.status_code == 200:
+                        for day in r.json():
+                            for c in day.get("currencies", []):
+                                if c.get("code") in fiat and c.get("rate"):
+                                    found[c["code"]] = (float(c["rate"]) / float(c.get("quantity") or 1), "курс НБГ", None)
+                if any(c not in found for c in fiat):
+                    r = await client.get(ER_URL.format(base=self.base))
+                    per_base = r.json().get("rates", {}) if r.status_code == 200 else {}
+                    for code in fiat:
+                        if code not in found and per_base.get(code):
+                            found[code] = (1.0 / float(per_base[code]), "рыночный курс", None)
+        except Exception as e:
+            log.warning("currency board failed: %s", e)
+        try:
+            usd = (found.get("USD") or await self.get("USD") or (None,))[0] if self.base != "USD" else 1.0
+            if usd:
+                async with self._client_factory() as client:
+                    r = await client.get(COINGECKO_URL, params={"ids": ",".join(CRYPTO.values()),
+                                                                "vs_currencies": "usd", "include_24hr_change": "true"})
+                    data = r.json() if r.status_code == 200 else {}
+                for code, name in CRYPTO.items():
+                    price = data.get(name, {}).get("usd")
+                    if price:
+                        change = data[name].get("usd_24h_change")
+                        found[code] = (float(price) * usd, "курс CoinGecko",
+                                       None if change is None else round(float(change), 2))
+        except Exception as e:
+            log.warning("crypto board failed: %s", e)
+        now = time.time()
+        old = {row["code"]: row for row in self._board[1]} if self._board else {}
+        rows = []
+        for code in SYMBOLS:
+            if code in found:
+                value, source, change = found[code]
+                self._cache[code] = (now, value, source)  # the piggy bank shows the same price
+                rows.append({"code": code, "value": value, "source": source, "change": change})
+            elif code in old:
+                rows.append(old[code])
+        if rows:
+            # after a partial failure try again in a minute rather than keeping the gaps for ten
+            complete = len(found) >= len(SYMBOLS) - 1
+            self._board = (now if complete else now - ttl + 60, rows)
+        return rows
 
     async def _nbg(self, client, code: str) -> tuple[float, str] | None:
         r = await client.get(NBG_URL, params={"currencies": code})
