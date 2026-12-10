@@ -273,7 +273,6 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         rows = await db.stats(uid, since, until, "expense")
         totals = await db.totals(uid, since, until)
         expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
-        saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
 
         prev = None
         if period != "all":
@@ -299,7 +298,6 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
             "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
-            "saved": saved, "savings_total": await db.savings_total(uid),
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}

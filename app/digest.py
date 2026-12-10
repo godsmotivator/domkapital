@@ -29,17 +29,15 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
     tz = await user_tz(db, settings.timezone, user_id)
     since, until, label = period_range("week", now, tz)
     psince, puntil, _ = period_range("week", now, tz, -1)
-    totals, prev = await db.totals(user_id, since, until), await db.totals(user_id, psince, puntil)
+    totals, prev = [{k: v for k, v in (await db.totals(user_id, a, z)).items() if k in ("expense", "income")}
+                    for a, z in ((since, until), (psince, puntil))]
     if not totals and not prev:
         return None
     expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
-    saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
     lines = [f"🗓 Итог недели · {label}", "",
              f"💸 Расходы: {_n(expense)} {cur}{_change(expense, prev.get('expense', 0.0))}"]
     if income:
         lines.append(f"💰 Доходы: {_n(income)} {cur}")
-    if saved:
-        lines.append(f"🐷 {'В копилку' if saved > 0 else 'Из копилки'}: {_n(abs(saved))} {cur}")
     before = {c: s for c, s, _ in await db.stats(user_id, psince, puntil)}
     rows = await db.stats(user_id, since, until)
     if rows:
@@ -50,7 +48,7 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
             lines.append(f"\nСамая крупная трата: {top[0].description} — {_n(top[0].amount)} {cur}")
     today = now.astimezone(tz).date()
     soon = [r for r in await db.list_recurring(user_id)
-            if 0 < (date.fromisoformat(r["next_date"]) - today).days <= 7]
+            if r["kind"] not in ("saving", "unsave") and 0 < (date.fromisoformat(r["next_date"]) - today).days <= 7]
     if soon:
         lines += ["", "На следующей неделе по расписанию:"]
         lines += [f"• {date.fromisoformat(r['next_date']):%d.%m} {r['description']} — {_n(r['amount'])} {cur}"

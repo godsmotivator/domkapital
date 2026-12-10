@@ -398,17 +398,14 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         rows = await db.stats(user_id, since, until, "expense")
         totals = await db.totals(user_id, since, until)
         income, expense = totals.get("income", 0.0), totals.get("expense", 0.0)
-        saved = totals.get("saving", 0.0) - totals.get("unsave", 0.0)
         lines = [f"📊 {PERIODS[period]} · {label}"]
-        if not rows and not income and not saved:
+        if not rows and not income:
             lines.append("\nЗаписей пока нет.")
         else:
             lines.append(f"\n💸 Расходы: {fmt(expense)} {cur}")
             if income:
                 lines.append(f"💰 Доходы: {fmt(income)} {cur}")
                 lines.append(f"📈 Баланс: {'+' if income >= expense else '−'}{fmt(abs(income - expense))} {cur}")
-            if saved:
-                lines.append(f"🐷 {'В копилку' if saved > 0 else 'Из копилки'}: {fmt(abs(saved))} {cur}")
             if rows:
                 lines.append("")
                 for c, s, n in rows:
@@ -434,7 +431,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("last"))
     async def last(msg: Message) -> None:
-        rows = await db.last(acc(), 10)
+        rows = await db.last(acc(), 10, piggy=False)
         if not rows:
             await msg.answer("Записей пока нет.")
             return
@@ -465,7 +462,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     async def piggy(msg: Message) -> None:
         uid = acc()
         total = await db.savings_total(uid)
-        rows = [r for r in await db.search(uid, limit=200) if r.kind in ("saving", "unsave")][:8]
+        rows = await db.search(uid, limit=8, kind="saving")
         tz = await tz_of(uid)
         lines = [f"🐷 В копилке: {money(total)}"]
         held = [h for h in await valuate(await db.holdings(uid), rates) if h["code"] != "GEL" or len(lines) > 99]

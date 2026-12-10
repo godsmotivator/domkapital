@@ -189,9 +189,10 @@ class Database:
         r = await cur.fetchone()
         return Row(*r) if r else None
 
-    async def last(self, user_id: int, limit: int = 10) -> list[Row]:
+    async def last(self, user_id: int, limit: int = 10, piggy: bool = True) -> list[Row]:
+        only = "" if piggy else "AND kind NOT IN ('saving','unsave') "
         cur = await self.conn.execute(
-            f"SELECT {_COLS} FROM expenses WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit))
+            f"SELECT {_COLS} FROM expenses WHERE user_id=? {only}ORDER BY id DESC LIMIT ?", (user_id, limit))
         return [Row(*r) for r in await cur.fetchall()]
 
     async def delete(self, user_id: int, rec_id: int) -> Row | None:
@@ -447,9 +448,9 @@ class Database:
         return True
 
     async def balance(self, user_id: int, until_iso: str = "9999-12-31") -> float:
-        """Money on hand by that moment: all income minus all expenses minus what sits in the piggy bank."""
+        """All income minus all expenses by that moment. The piggy bank is counted separately and never here."""
         cur = await self.conn.execute(
-            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'unsave' THEN amount ELSE -amount END),0) "
+            "SELECT COALESCE(SUM(CASE kind WHEN 'income' THEN amount WHEN 'expense' THEN -amount ELSE 0 END),0) "
             "FROM expenses WHERE user_id=? AND created_at<?", (user_id, until_iso))
         return round(float((await cur.fetchone())[0]), 2)
 
@@ -491,6 +492,8 @@ class Database:
             sql.append("AND kind IN ('saving','unsave')")
         elif kind:
             sql.append("AND kind=?"); args.append(kind)
+        else:  # the piggy bank lives only in its own view: not in history, totals or clearing
+            sql.append("AND kind NOT IN ('saving','unsave')")
         if category:
             sql.append("AND category=?"); args.append(category)
         if min_amount is not None:

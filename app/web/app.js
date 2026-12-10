@@ -522,13 +522,13 @@ function renderOverview(s, recent) {
 /* ---------- history ---------- */
 function renderFilters() {
   const f = $("filters"); f.replaceChildren();
-  for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"], ["saving", "Копилка"]]) {
+  for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"]]) {
     const b = el("button", S.hist.kind === k ? "on" : "", v);
     b.onclick = () => { S.hist.kind = k; if (k !== "expense" && k !== "") S.hist.category = ""; renderFilters(); loadHistory(true); };
     f.append(b);
   }
   const sel = el("select"); sel.append(new Option("Все категории", ""));
-  for (const c of [...S.cats, ...EXTRA]) sel.append(new Option(c, c));
+  for (const c of [...S.cats, "Доход"]) sel.append(new Option(c, c));
   sel.value = S.hist.category; sel.onchange = () => { S.hist.category = sel.value; loadHistory(true); };
   f.append(sel);
   const h = S.hist, active = [h.from, h.to, h.min, h.max].some(Boolean);
@@ -589,7 +589,7 @@ function renderBar() {
   if (!t || !t.count) return;
   const parts = [el("span", "", "Найдено: "), el("b", "", String(t.count))];
   const add = (label, v, cls) => { if (v) { parts.push(document.createTextNode(" · " + label + " ")); const b = el("b", cls || "", money(v)); parts.push(b); } };
-  add("расходы", t.expense); add("доходы", t.income, "pos"); add("в копилку", t.saving - t.unsave);
+  add("расходы", t.expense); add("доходы", t.income, "pos");
   bar.append(...parts);
 }
 
@@ -878,7 +878,7 @@ function openClear() {
       try {
         const r = await send("POST", "/api/clear", {from: from.value, to: to.value, dry_run: true});
         if (!r.count) { info.textContent = "За этот период записей нет."; return; }
-        info.textContent = "Будет удалено записей: " + r.count + " (расходы " + money(r.expense) + ", доходы " + money(r.income) + (r.saving || r.unsave ? ", копилка " + money(r.saving - r.unsave) : "") + ").";
+        info.textContent = "Будет удалено записей: " + r.count + " (расходы " + money(r.expense) + ", доходы " + money(r.income) + "). Копилка не удаляется.";
         counted = r.count; go.textContent = "Удалить " + r.count + " зап.";
       } catch (e) { info.textContent = e.message === "bad_date" ? "Дата «с» позже даты «по»." : "Не получилось проверить."; }
     }
