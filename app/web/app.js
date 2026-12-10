@@ -253,6 +253,30 @@ function recRow(r, withDate) {
   return b;
 }
 
+async function removeRecord(r) {
+  try {
+    await send("DELETE", "/api/records/" + r.id);
+    closeSheet(); haptic("success"); refresh(true);
+    toast("Удалено", "Отменить", async () => {
+      await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
+        rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
+      refresh(true);
+    });
+  } catch (e) { toast("Не получилось удалить"); }
+}
+/* a history row with its own delete button: the first tap asks, the second deletes */
+function delRow(r, withDate) {
+  const wrap = el("div", "recwrap"), del = el("button", "recdel", "🗑");
+  del.type = "button"; del.setAttribute("aria-label", "Удалить запись");
+  let timer = null;
+  const calm = () => { timer = null; del.textContent = "🗑"; del.classList.remove("sure"); };
+  del.onclick = () => {
+    if (!timer) { del.textContent = "Удалить?"; del.classList.add("sure"); haptic("tap"); timer = setTimeout(calm, 3000); return; }
+    clearTimeout(timer); calm(); del.disabled = true; removeRecord(r).finally(() => del.disabled = false);
+  };
+  wrap.append(recRow(r, withDate), del); return wrap;
+}
+
 function openEdit(r) {
   openSheet(sh => {
     sh.append(el("h3", "", KIND_TITLE[r.kind] || "Запись"));
@@ -304,17 +328,7 @@ function openEdit(r) {
       } catch (e) { toast("Не получилось повторить"); }
     };
     const del = el("button", "btn danger", "Удалить запись");
-    del.onclick = async () => {
-      try {
-        await send("DELETE", "/api/records/" + r.id);
-        closeSheet(); haptic("success"); refresh(true);
-        toast("Удалено", "Отменить", async () => {
-          await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
-            rate: r.rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
-          refresh(true);
-        });
-      } catch (e) { toast("Не получилось удалить"); }
-    };
+    del.onclick = () => removeRecord(r);
     sh.append(save, again, del);
   });
 }
@@ -605,7 +619,7 @@ function renderHistory() {
       card = el("div", "card flush"); box.append(head, card);
     }
     if (r.kind === "expense") { sum += r.amount; sumEl.textContent = "расходы " + money(sum); }
-    card.append(recRow(r, false));
+    card.append(delRow(r, false));
   }
   if (h.more) { const m = el("button", "more", "Показать ещё"); m.onclick = () => loadHistory(false); box.append(m); }
 }
@@ -806,7 +820,7 @@ async function loadPiggy(quiet) {
     root.append(el("div", "label", "История копилки"));
     const card = el("div", "card flush");
     if (!rec.records.length) card.append(el("div", "empty", "Пока пусто. В чате можно написать «в копилку 100» или «копилка 0.01 btc» (курс подставится сам) или «копилка 50 usd по курсу 2.7»."));
-    rec.records.forEach(r => card.append(recRow(r, true)));
+    rec.records.forEach(r => card.append(delRow(r, true)));
     root.append(card);
     if (rec.has_more) root.append(el("div", "hint", "Показаны последние 100 операций."));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
