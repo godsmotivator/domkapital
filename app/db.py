@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -101,6 +102,12 @@ CREATE TABLE IF NOT EXISTS budgets (
     PRIMARY KEY (user_id, category)
 );
 """
+
+
+def _cell(value: str | None) -> str:
+    """A spreadsheet must never treat user text as a formula."""
+    text = value or ""
+    return "'" + text if text.lstrip()[:1] in ("=", "+", "-", "@") or text[:1] in (chr(9), chr(13)) else text
 
 
 @dataclass(frozen=True)
@@ -576,6 +583,14 @@ class Database:
         return cur.rowcount > 0
 
     # --- export --------------------------------------------------------------
+    async def backup_to(self, path: str) -> None:
+        """Consistent copy of the live database."""
+        target = sqlite3.connect(path, check_same_thread=False)
+        try:
+            await self.conn.backup(target)
+        finally:
+            target.close()
+
     async def export_csv(self, user_id: int, tz: tzinfo = timezone.utc, since: str = "0001-01-01",
                          until: str = "9999-12-31") -> bytes:
         cur = await self.conn.execute(
@@ -587,5 +602,6 @@ class Database:
         names = {"income": "доход", "saving": "в копилку", "unsave": "из копилки"}
         for created, kind, amount, category, desc, currency, orig, rate, tags, note in await cur.fetchall():
             local = datetime.fromisoformat(created).astimezone(tz).strftime("%Y-%m-%d %H:%M")
-            w.writerow([local, names.get(kind, "расход"), amount, category, desc, currency or "", orig or "", rate or "", tags or "", note or ""])
+            w.writerow([local, names.get(kind, "расход"), amount, _cell(category), _cell(desc), currency or "", orig or "", rate or "",
+                        _cell(tags), _cell(note)])
         return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM so Excel reads UTF-8

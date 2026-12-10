@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, InlineKeyboardButton,
                            InlineKeyboardMarkup, MenuButtonCommands,
                            MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
@@ -26,11 +27,13 @@ from .parser import Expense, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
 from .scheduler import run_forever
+from .security import RateLimiter, private_files
 from .tags import extract_meta
 from .periods import PERIODS, period_range
 from .tz import user_tz
 
 log = logging.getLogger(__name__)
+MAX_TEXT, MAX_VOICE_SECONDS, MAX_VOICE_BYTES = 1000, 180, 5 * 1024 * 1024
 # (account id, role) of whoever sent the update being handled; set by the gate in build_router
 ACCESS: ContextVar[tuple[int, str]] = ContextVar("access")
 
@@ -115,11 +118,28 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             if isinstance(event, Message) and (event.text or "").startswith("/start "):
                 await join(event)
             return None
+        if not per_user.allow(user.id):
+            return None
         token = ACCESS.set((account, role))
         try:
             return await handler(event, data)
         finally:
             ACCESS.reset(token)
+
+    per_user = RateLimiter(60, 60)                              # any message or button
+    llm_minute, llm_day = RateLimiter(20, 60), RateLimiter(300, 86400)  # paid/limited recognition
+
+    def llm_allowed(account_id: int) -> bool:
+        return llm_minute.allow(account_id) and llm_day.allow(account_id)
+
+    @router.my_chat_member()
+    async def stay_private(update: ChatMemberUpdated) -> None:
+        """The bot works in private chats only: it leaves any group or channel it is dragged into."""
+        if update.chat.type != "private" and update.new_chat_member.status not in ("left", "kicked"):
+            try:
+                await update.bot.leave_chat(update.chat.id)
+            except Exception as e:
+                log.warning("Could not leave a chat: %s", e)
 
     router.message.outer_middleware(gate)
     router.callback_query.outer_middleware(gate)
@@ -194,6 +214,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
     async def handle_text(msg: Message, text: str) -> None:
+        if len(text) > MAX_TEXT:
+            await msg.answer(f"Слишком длинное сообщение. Уложитесь в {MAX_TEXT} знаков.")
+            return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
         plan = bills.parse_bill(clean, today)
@@ -206,6 +229,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         custom = await db.categories(acc())
         items = parse_simple(clean)
         if items is None and llm and clean:
+            if not llm_allowed(acc()):
+                await msg.answer("Слишком много запросов подряд. Подождите немного или напишите коротко: «кофе 8».")
+                return
             try:
                 items = await llm.parse_expenses(clean, [c["name"] for c in custom])
             except Exception as e:  # LLMError, network errors
@@ -225,7 +251,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         uid = acc()
         custom = await db.categories(uid)
         items = parse_simple(plan["rest"])
-        if items is None and llm and plan["rest"]:
+        if items is None and llm and plan["rest"] and llm_allowed(uid):
             try:
                 items = await llm.parse_expenses(plan["rest"], [c["name"] for c in custom])
             except Exception as e:
@@ -523,8 +549,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await msg.answer(f"Ваш часовой пояс: {tz.key}\nСменить: /tz Europe/Moscow (или Asia/Dubai, Europe/Kyiv, Asia/Almaty...)")
             return
         try:
-            tz = ZoneInfo(command.args.strip())
-        except (ZoneInfoNotFoundError, ValueError):
+            tz = ZoneInfo(command.args.strip()[:64])
+        except (ZoneInfoNotFoundError, ValueError, OSError):
             await msg.answer("Не знаю такой пояс. Формат: /tz Europe/Moscow")
             return
         await db.set_tz(uid, tz.key)
@@ -613,6 +639,12 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not llm:
             await msg.answer("Голос не настроен: задайте LLM_API_KEY на сервере.")
             return
+        if msg.voice.duration > MAX_VOICE_SECONDS or (msg.voice.file_size or 0) > MAX_VOICE_BYTES:
+            await msg.answer(f"Голосовое слишком длинное. До {MAX_VOICE_SECONDS // 60} минут.")
+            return
+        if not llm_allowed(acc()):
+            await msg.answer("Слишком много запросов подряд. Подождите немного.")
+            return
         try:
             f = await bot.get_file(msg.voice.file_id)
             buf = await bot.download_file(f.file_path)
@@ -636,7 +668,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
 async def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    os.umask(0o077)
     settings = load_settings()
+    if not settings.allowed_users:  # an empty list would open the bot to the whole world
+        raise RuntimeError("ALLOWED_USERS is empty: refusing to start (see .env.example)")
+    private_files(settings.db_path)
     db = Database(settings.db_path)
     await db.connect()
     llm = LLMClient(settings.llm_api_key, settings.llm_base_url, settings.llm_model,

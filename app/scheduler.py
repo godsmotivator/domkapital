@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .access import Access
 from .bills import due_reminders
+from .security import daily_backup
 from .config import Settings
 from .db import Database
 from .digest import due_digests
@@ -57,4 +59,9 @@ async def run_forever(bot: Bot, db: Database, settings: Settings, rates) -> None
             await tick(bot, db, settings, rates)
         except Exception:
             log.exception("Scheduler tick failed")
+        try:
+            if await daily_backup(db, settings.db_path, datetime.now(timezone.utc).date()):
+                log.info("Daily backup saved")
+        except Exception:
+            log.exception("Backup failed")
         await asyncio.sleep(INTERVAL)

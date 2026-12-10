@@ -7,7 +7,7 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 git rev-parse HEAD > .previous_commit
 git pull --ff-only origin main
 [ -d .venv ] || python3 -m venv .venv
-.venv/bin/pip install -q -r requirements.txt
+.venv/bin/pip install -q -r requirements.lock
 mkdir -p "$HOME/.config/systemd/user"
 cp deploy/domkapital.service "$HOME/.config/systemd/user/domkapital.service"
 systemctl --user daemon-reload

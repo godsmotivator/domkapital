@@ -33,6 +33,7 @@ from .parser import parse_simple
 from .recurring import create_rules, describe, parse_command, rule_from_record, run_due
 from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
+from .security import HEADERS, Alarm, RateLimiter, content_policy
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
@@ -49,23 +50,27 @@ COMMON_TZ = ["Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekat
 def validate_init_data(init_data: str, bot_token: str, max_age: int = 86400,
                        now: float | None = None) -> dict | None:
     """Return the Telegram user dict if initData is authentic and fresh, else None."""
-    if not init_data:
+    if not init_data or len(init_data) > 4096:
         return None
-    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    items = parse_qsl(init_data, keep_blank_values=True)
+    pairs = dict(items)
+    if len(pairs) != len(items):  # a repeated field is never sent by Telegram
+        return None
     received = pairs.pop("hash", None)
     if not received:
         return None
     check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, received):
+    if not hmac.compare_digest(expected.encode(), received.encode("utf-8", "replace")):
         return None
     try:
-        if (now or time.time()) - int(pairs.get("auth_date", "0")) > max_age:
+        age = (now or time.time()) - int(pairs.get("auth_date", "0"))
+        if not -300 <= age <= max_age:
             return None
         user = json.loads(pairs["user"])
-        return user if isinstance(user.get("id"), int) else None
-    except (KeyError, ValueError):
+        return user if isinstance(user, dict) and type(user.get("id")) is int else None
+    except (KeyError, ValueError, TypeError, RecursionError):
         return None
 
 
@@ -98,6 +103,11 @@ def build_series(period: str, rows: list[tuple[str, float]], since: str, until: 
     return []
 
 
+def as_id(value) -> int | None:
+    text = str(value)
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 15 else None
+
+
 def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
              rates: RateService | None = None) -> web.Application:
     access = Access(db, settings.allowed_users)
@@ -110,6 +120,32 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         account, role = await access.account(user["id"])
         return (user, account, role) if account is not None else None
 
+    forged, alarm = RateLimiter(30, 600), Alarm()
+    per_user = RateLimiter(240, 60)
+    costly = {"/api/export": RateLimiter(5, 600), "/api/invite": RateLimiter(10, 3600)}
+    llm_minute, llm_day = RateLimiter(20, 60), RateLimiter(300, 86400)
+
+    def client_ip(request: web.Request) -> str:  # nginx on this machine overwrites the header
+        return request.headers.get("X-Forwarded-For") or request.remote or "?"
+
+    async def rejected(request: web.Request, status: int) -> web.Response:
+        """A request with a bad signature: slow the sender down and tell the owner about a wave."""
+        ip = client_ip(request)
+        if not forged.allow(ip):
+            return web.Response(status=429)
+        log.warning("Rejected request from %s: %s %s", ip, request.method, request.path[:40] if
+                    request.path.startswith("/api/") else "app")
+        if alarm.hit() and bot is not None:
+            for owner in settings.allowed_users:
+                try:
+                    await bot.send_message(owner, "🛡 Кто-то настойчиво стучится в приложение с поддельной подписью. "
+                                                  "Все попытки отклонены, делать ничего не нужно.")
+                except Exception as e:
+                    log.warning("Could not send the alarm: %s", e)
+        if status == 404:
+            return web.Response(status=404)
+        return web.json_response({"error": "unauthorized"}, status=status)
+
     @web.middleware
     async def auth(request: web.Request, handler):
         if request.path.startswith("/api/"):
@@ -117,17 +153,26 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                 return web.Response(status=404)  # a browser or a scanner: pretend there is nothing here
             found = await who(request)
             if found is None:
-                return web.json_response({"error": "unauthorized"}, status=401)
+                return await rejected(request, 401)
             user, request["uid"], request["role"] = found
             request["me"] = user["id"]
+            if not per_user.allow(user["id"]) or (request.path in costly and not costly[request.path].allow(user["id"])):
+                return web.json_response({"error": "too_many_requests"}, status=429)
         try:
-            resp = await handler(request)
-        except web.HTTPNotFound:
-            return web.Response(status=404)
-        resp.headers["Cache-Control"] = "no-store"
-        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
-        resp.headers["Referrer-Policy"] = "no-referrer"
-        return resp
+            return await handler(request)
+        except web.HTTPException as e:
+            return web.Response(status=e.status)
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
+            # whatever slipped past validation: refuse, and keep the details in the log only
+            log.warning("Bad input for %s %s", request.method, request.path[:60], exc_info=True)
+            return web.json_response({"error": "bad_request"}, status=400)
+
+    policy = content_policy(WEB_DIR)
+
+    async def harden(request: web.Request, resp: web.StreamResponse) -> None:
+        resp.headers.update(HEADERS)
+        resp.headers["Content-Security-Policy"] = policy
+        resp.headers["Server"] = "web"
 
     routes = web.RouteTableDef()
 
@@ -142,7 +187,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.post(base + "boot")
     async def boot(request: web.Request):
         if await who(request) is None:
-            return web.Response(status=404)
+            return await rejected(request, 404)
         page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
         body = page.split("<body>", 1)[1].split("</body>", 1)[0]
         return web.json_response({
@@ -187,7 +232,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                 t = time_cls(12, 0)
         except ValueError:
             return None
-        if d > now_local.date() + timedelta(days=1):
+        if d.year < 1970 or d > now_local.date() + timedelta(days=1):
             return None
         return datetime.combine(d, t, tzinfo=tz).astimezone(timezone.utc)
 
@@ -200,7 +245,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             if date_to:
                 until = datetime.combine(date_cls.fromisoformat(str(date_to)) + timedelta(days=1), time_cls(0, 0),
                                          tzinfo=tz).astimezone(timezone.utc).isoformat(timespec="seconds")
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
         return (since, until) if since < until else None
 
@@ -312,6 +357,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             custom = await db.categories(uid)
             items = parse_simple(text)
             if items is None and llm and text:
+                if not (llm_minute.allow(uid) and llm_day.allow(uid)):
+                    return web.json_response({"error": "too_many_requests"}, status=429)
                 try:
                     items = await llm.parse_expenses(text, [c["name"] for c in custom])
                 except Exception as e:
@@ -341,7 +388,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         kind = body.get("kind") if body.get("kind") in ("income", "saving", "unsave") else "expense"
         description = str(body.get("description") or "").strip()[:100].lower()
         category = {"income": INCOME, "saving": SAVINGS, "unsave": UNSAVINGS}.get(kind, body.get("category"))
-        if not (0 < amount < 1e12) or not (category in VALID_CATEGORIES or category in await custom_names(uid)):
+        known = isinstance(category, str) and (category in VALID_CATEGORIES or category in await custom_names(uid))
+        if not (0 < amount < 1e12) or not known:
             return web.json_response({"error": "bad_request"}, status=400)
         code = str(body.get("currency") or "").upper()
         code = code if code in SYMBOLS and code != "GEL" else None
@@ -398,7 +446,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.delete("/api/records/{rid}")
     async def delete(request: web.Request):
         try:
-            rid = int(request.match_info["rid"])
+            rid = int(as_id(request.match_info["rid"]))
         except ValueError:
             return web.json_response({"error": "bad_id"}, status=400)
         row = await db.delete(request["uid"], rid)
@@ -408,7 +456,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     async def patch(request: web.Request):
         uid = request["uid"]
         try:
-            rid = int(request.match_info["rid"])
+            rid = int(as_id(request.match_info["rid"]))
             body = await request.json()
             assert isinstance(body, dict)
         except (ValueError, AssertionError):
@@ -419,7 +467,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         fields: dict = {}
         if "category" in body:
             cat = body["category"]
-            if cat not in VALID_CATEGORIES and cat not in await custom_names(uid):
+            if not isinstance(cat, str) or (cat not in VALID_CATEGORIES and cat not in await custom_names(uid)):
                 return web.json_response({"error": "bad_category"}, status=400)
             fields["category"] = cat
         if "amount" in body:
@@ -512,7 +560,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.patch("/api/categories/{cid}")
     async def category_edit(request: web.Request):
         cid = request.match_info["cid"]
-        if not cid.isdigit():
+        if as_id(cid) is None:
             return web.json_response({"error": "bad_id"}, status=400)
         fields = await category_fields(request, int(cid))
         if isinstance(fields, web.Response):
@@ -524,7 +572,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.delete("/api/categories/{cid}")
     async def category_delete(request: web.Request):
         cid = request.match_info["cid"]
-        ok = cid.isdigit() and await db.delete_category(request["uid"], int(cid))
+        ok = as_id(cid) is not None and await db.delete_category(request["uid"], int(cid))
         return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     async def bill_fields(request: web.Request):
@@ -537,11 +585,11 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         except (ValueError, KeyError, TypeError, AttributeError):
             return web.json_response({"error": "bad_request"}, status=400)
         period = body.get("period") or ""
-        if not name or not (0 < amount < 1e12) or period not in bills.PERIODS:
+        if not name or not (0 < amount < 1e12) or not isinstance(period, str) or period not in bills.PERIODS:
             return web.json_response({"error": "bad_request"}, status=400)
         category = body.get("category")
         own = await db.categories(request["uid"])
-        if category not in ALL_CATEGORIES + [c["name"] for c in own]:
+        if not isinstance(category, str) or category not in ALL_CATEGORIES + [c["name"] for c in own]:
             category = match_custom(name, own) or categorize(name)
         code = str(body.get("currency") or "").upper()
         code = code if code in SYMBOLS and code != "GEL" else None
@@ -570,13 +618,13 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         fields = await bill_fields(request)
         if isinstance(fields, web.Response):
             return fields
-        ok = bid.isdigit() and await db.update_bill(request["uid"], int(bid), **fields)
+        ok = as_id(bid) is not None and await db.update_bill(request["uid"], int(bid), **fields)
         return web.json_response({"ok": bool(ok)}, status=200 if ok else 404)
 
     @routes.delete("/api/bills/{bid}")
     async def bill_delete(request: web.Request):
         bid = request.match_info["bid"]
-        ok = bid.isdigit() and await db.delete_bill(request["uid"], int(bid))
+        ok = as_id(bid) is not None and await db.delete_bill(request["uid"], int(bid))
         return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     @routes.post("/api/bills/{bid}/pay")
@@ -588,7 +636,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             amount = round(float(body["amount"]), 8) if body.get("amount") else None
         except (ValueError, KeyError, TypeError, AttributeError):
             return web.json_response({"error": "bad_request"}, status=400)
-        if not bid.isdigit() or (amount is not None and not (0 < amount < 1e12)):
+        if as_id(bid) is None or (amount is not None and not (0 < amount < 1e12)):
             return web.json_response({"error": "bad_request"}, status=400)
         status, info = await bills.pay(db, rates, settings.timezone, request["uid"], int(bid), due, amount)
         if status != "ok":
@@ -608,7 +656,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     async def recurring_add(request: web.Request):
         try:
             body = await request.json()
-            record_id, period = int(body["record_id"]), str(body["period"])
+            record_id, period = int(as_id(body["record_id"])), str(body["period"])
         except (ValueError, KeyError, TypeError):
             return web.json_response({"error": "bad_request"}, status=400)
         rule_id = await rule_from_record(db, settings.timezone, request["uid"], record_id, period)
@@ -619,7 +667,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.delete("/api/recurring/{rid}")
     async def recurring_delete(request: web.Request):
         try:
-            rid = int(request.match_info["rid"])
+            rid = int(as_id(request.match_info["rid"]))
         except ValueError:
             return web.json_response({"error": "bad_id"}, status=400)
         ok = await db.delete_recurring(request["uid"], rid)
@@ -653,7 +701,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if request["role"] != "owner":
             return web.json_response({"error": "forbidden"}, status=403)
         mid = request.match_info["mid"]
-        ok = mid.isdigit() and await db.remove_member(request["me"], int(mid))
+        ok = as_id(mid) is not None and await db.remove_member(request["me"], int(mid))
         if ok and bot is not None:
             from aiogram.types import MenuButtonCommands
             try:
@@ -691,9 +739,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             await db.set_digest(request["uid"], bool(body["digest"]))
             return web.json_response({"ok": True})
         try:
-            name = str((await request.json()).get("timezone", ""))
+            name = str((await request.json()).get("timezone", ""))[:64]
             ZoneInfo(name)
-        except (ValueError, ZoneInfoNotFoundError, AttributeError):
+        except (ValueError, ZoneInfoNotFoundError, AttributeError, OSError):
             return web.json_response({"error": "bad_timezone"}, status=400)
         await db.set_tz(request["uid"], name)
         return web.json_response({"ok": True})
@@ -715,6 +763,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                                 caption="Выгрузка записей (откройте в Excel)")
         return web.json_response({"sent": True})
 
-    app = web.Application(middlewares=[auth])
+    app = web.Application(middlewares=[auth], client_max_size=64 * 1024)
+    app.on_response_prepare.append(harden)
     app.add_routes(routes)
     return app

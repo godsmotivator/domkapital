@@ -10,6 +10,18 @@ ExecStart=%h/domkapital/.venv/bin/python -m app
 Restart=always
 RestartSec=5
 MemoryMax=300M
+TasksMax=64
+# Защита службы. Только то, что сервер действительно применяет к пользовательским службам.
+UMask=0077
+NoNewPrivileges=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=default.target
