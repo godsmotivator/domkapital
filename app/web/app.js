@@ -623,46 +623,88 @@ function eyeButton() {
   b.onclick = () => { S.hide = !S.hide; try { localStorage.setItem("hideSums", S.hide ? "1" : "0"); } catch (e) {} haptic("tap"); refresh(); };
   return b;
 }
+/* a picture for each thing on the shopping list, by the first word that fits (order matters) */
+const GOODS = [["болгарск|перец|перц", "🫑"], ["яйц|яиц", "🥚"], ["картош|картоф", "🥔"], ["лук", "🧅"], ["помидор|томат", "🍅"],
+  ["огур", "🥒"], ["морков", "🥕"], ["чеснок", "🧄"], ["мят", "🌿"], ["зелен|петруш|укроп|кинз|салат|капуст|шпинат", "🥬"],
+  ["имбир", "🫚"], ["баклажан", "🍆"], ["гриб|шампиньон", "🍄"], ["маргарин|сливочн|масло сливоч", "🧈"], ["масл", "🫗"],
+  ["молок|кефир|мацон|лабне|йогурт|сметан|сливк|ряженк", "🥛"], ["творог|сыр", "🧀"], ["сахар|конфет", "🍬"], ["шоколад", "🍫"],
+  ["фрукт|яблок", "🍎"], ["банан", "🍌"], ["лимон", "🍋"], ["апельсин|мандарин", "🍊"], ["виноград", "🍇"], ["клубник|ягод", "🍓"],
+  ["филе|куриц|курин|кура", "🍗"], ["мяс|фарш|говядин|свинин", "🥩"], ["колбас|сосиск|ветчин", "🌭"], ["рыб|лосос|сельд", "🐟"],
+  ["хлеб|лаваш|булк|батон", "🍞"], ["рис|греч|круп|овсян", "🍚"], ["макарон|спагетт|паста(?! )", "🍝"], ["мук", "🌾"], ["соль", "🧂"],
+  ["кофе", "☕"], ["чай", "🍵"], ["сок", "🧃"], ["вод|лимонад|кола", "🥤"], ["пив|вин", "🍷"],
+  ["порош|мыл|шампун|гель|чистящ|средств|паст", "🧴"], ["бумаг|салфет", "🧻"], ["корм", "🐾"]]
+  .map(([words, icon]) => [new RegExp("(^|[^а-яё])(" + words + ")", "i"), icon]);
+const goodsIcon = name => (GOODS.find(([re]) => re.test(name)) || [null, "🛍️"])[1];
+const AMOUNT = "\\d+(?:[.,]\\d+)?", UNITS = "(?:шт|кг|гр|г|л|мл|пачк[аи]|пачек|уп|бут)";
+const QTY = new RegExp("^(.+?)\\s+(?:(" + AMOUNT + ")\\s*(" + UNITS + ")|(" + UNITS + ")\\s*(" + AMOUNT + "))\\.?$", "i");
+function splitQty(name) {                 // «Картошка кг 5» -> name + «5 кг» as a badge
+  const m = QTY.exec(name);
+  return m ? [m[1], (m[2] || m[5]) + " " + (m[3] || m[4])] : [name, ""];
+}
+
 async function openShopping() {
   let data;
   try { data = await api("/api/shopping"); } catch (e) { return toast("Не получилось открыть список"); }
   openSheet(sh => {
+    const count = el("span", "shopcount"), bar = el("div", "fill"), track = el("div", "track");
+    const title = el("div", "shoptitle"); title.append(el("h3", "", "🛒 Список покупок"), count);
+    const head = el("div", "shophead"); track.append(bar); head.append(title, track);
     const add = el("textarea");
-    Object.assign(add, {rows: 3, maxLength: 2000, placeholder: "молоко, хлеб, яйца\nили каждый товар с новой строки"});
-    const list = el("div", "card flush"), foot = el("div");
-    const sum = input("text", "", {inputMode: "decimal", placeholder: "можно пропустить"});
+    Object.assign(add, {rows: 1, maxLength: 2000, placeholder: "Что купить? Можно списком"});
+    const grow = () => { add.style.height = "auto"; add.style.height = Math.min(add.scrollHeight + 2, 132) + "px"; };
+    const plus = el("button", "shopplus", "+"); plus.type = "button"; plus.setAttribute("aria-label", "Добавить");
+    const entry = el("div", "shopadd"); entry.append(add, plus);
+    const body = el("div"), foot = el("div", "shopfoot");
+    const sum = input("text", "", {inputMode: "decimal", placeholder: "Потратили, " + data.currency});
+    sum.setAttribute("aria-label", "Сколько потратили");
     const reload = async () => { data = await api("/api/shopping"); draw(); refresh(true); };
     const act = async job => { try { await job(); await reload(); } catch (e) { toast("Не получилось, попробуйте ещё раз"); } };
-    const submit = () => {
+    add.oninput = grow;
+    plus.onclick = () => {
       const text = add.value.trim(); if (!text) return add.focus();
-      add.value = ""; haptic("tap"); act(() => send("POST", "/api/shopping", {text}));
+      add.value = ""; grow(); haptic("tap"); act(() => send("POST", "/api/shopping", {text}));
     };
+    const line = i => {
+      const [name, qty] = splitQty(i.name);
+      const row = el("div", "shoprow" + (i.done ? " done" : ""));
+      const tick = el("button", "shopname"); tick.type = "button"; tick.setAttribute("aria-pressed", String(i.done));
+      const label = el("span", "name", name);
+      tick.append(el("span", "pic", goodsIcon(i.name)), label);
+      if (qty) tick.append(el("span", "qty", qty));
+      tick.append(el("span", "box", i.done ? "✓" : ""));
+      tick.onclick = () => { haptic("tap"); act(() => send("PATCH", "/api/shopping/" + i.id, {done: !i.done})); };
+      const del = el("button", "shopdel", "✕"); del.type = "button"; del.setAttribute("aria-label", "Убрать");
+      del.onclick = () => act(() => send("DELETE", "/api/shopping/" + i.id));
+      row.append(tick, del); return row;
+    };
+    const group = items => { const card = el("div", "card flush"); items.forEach(i => card.append(line(i))); return card; };
     const draw = () => {
-      list.replaceChildren(); foot.replaceChildren();
-      if (!data.items.length) list.append(el("div", "empty", "Список пуст. Впишите, что нужно купить."));
-      for (const i of data.items) {
-        const row = el("div", "shoprow" + (i.done ? " done" : ""));
-        const tick = el("button", "shopname"); tick.type = "button";
-        tick.append(el("span", "box", i.done ? "✓" : ""), el("span", "", i.name));
-        tick.onclick = () => { haptic("tap"); act(() => send("PATCH", "/api/shopping/" + i.id, {done: !i.done})); };
-        const del = el("button", "recdel", "✕"); del.type = "button"; del.setAttribute("aria-label", "Убрать");
-        del.onclick = () => act(() => send("DELETE", "/api/shopping/" + i.id));
-        row.append(tick, del); list.append(row);
+      const left = data.items.filter(i => !i.done), got = data.items.filter(i => i.done);
+      body.replaceChildren(); foot.replaceChildren();
+      count.textContent = data.items.length ? got.length + " из " + data.items.length : "";
+      track.hidden = !data.items.length;
+      bar.style.width = data.items.length ? Math.round(got.length / data.items.length * 100) + "%" : "0";
+      if (left.length) body.append(el("div", "label", "Купить · " + left.length), group(left));
+      else {
+        const calm = el("div", "shopempty");
+        calm.append(el("div", "big", got.length ? "🎉" : "🛍️"), el("div", "", got.length ? "Всё куплено!" : "Список пуст. Впишите, что нужно купить."));
+        body.append(calm);
       }
-      if (data.items.some(i => i.done)) {
-        const done = el("button", "btn", "Убрать купленное");
+      if (got.length) {
+        body.append(el("div", "label", "В корзине · " + got.length), group(got));
+        const done = el("button", "btn", "Убрать");
         done.onclick = () => {
           const raw = sum.value.trim(), amount = raw ? num(raw) : null;
           if (raw && !(amount > 0)) return toast("Сумма не похожа на число");
           done.disabled = true;
           act(async () => { const r = await send("POST", "/api/shopping/bought", {amount}); sum.value = ""; haptic("success"); toast(r.recorded ? "Записал в расходы" : "Убрал купленное"); });
         };
-        foot.append(field("Сколько потратили, " + data.currency, sum), done);
+        sum.oninput = () => { done.textContent = sum.value.trim() ? "Записать" : "Убрать"; };
+        sum.oninput(); foot.append(sum, done);
       }
+      foot.hidden = !got.length;
     };
-    const plus = el("button", "btn ghost", "＋ Добавить"); plus.onclick = submit;
-    sh.append(el("div", "grab"), el("h3", "", "🛒 Список покупок"), field("Что купить (можно вставить целый список)", add), plus,
-      el("div", "label", "В списке"), list, foot);
+    sh.append(head, entry, body, foot);
     draw();
   });
 }

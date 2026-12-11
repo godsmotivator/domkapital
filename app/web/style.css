@@ -347,11 +347,31 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 /* shopping list */
 .heroacts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .heroacts .reconcile { flex: 1; margin-top: 0; white-space: nowrap; }
-.shoprow { display: flex; align-items: center; gap: 4px; }
+.shopadd textarea { width: 100%; border: 1px solid rgba(128, 128, 128, .14); background: var(--card); color: var(--text); border-radius: 14px; padding: 12px 14px; font: inherit; resize: vertical; outline: none; }
+.shopadd textarea:focus { border-color: var(--pick, var(--accent)); }
+/* shopping list sheet: title and progress stay on top, the checkout stays at the bottom */
+.shophead { position: sticky; top: -8px; z-index: 2; background: var(--bg); margin-top: -4px; padding: 8px 0 10px; }
+.shoptitle { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.shoptitle h3 { margin-bottom: 8px; }
+.shopcount { color: var(--hint); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.shophead .track { height: 6px; margin: 0 2px; }
+.shopadd { display: flex; align-items: flex-end; gap: 8px; }
+.shopadd textarea { flex: 1; min-width: 0; resize: none; line-height: 1.35; }
+.shopplus { flex: none; width: 48px; height: 48px; border: 0; border-radius: 14px; background: var(--brand); color: var(--on-brand); font-size: 28px; line-height: 1; box-shadow: var(--glow); }
+.shoprow { display: flex; align-items: center; }
 .shoprow + .shoprow { border-top: 1px solid var(--line); }
-.shopname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 13px 0; border: 0; background: none; text-align: left; font-size: 16px; overflow-wrap: anywhere; }
-.shopname .box { flex: none; width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--hint); display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; }
-.shoprow.done .shopname { color: var(--hint); text-decoration: line-through; }
-.shoprow.done .box { background: var(--brand); border-color: transparent; color: var(--on-brand); }
-.field textarea { width: 100%; border: 1px solid rgba(128, 128, 128, .14); background: var(--card); color: var(--text); border-radius: 14px; padding: 12px 14px; font: inherit; resize: vertical; outline: none; }
-.field textarea:focus { border-color: var(--pick, var(--accent)); }
+.shopname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 9px 0; border: 0; background: none; text-align: left; font-size: 16px; }
+.shopname .pic { flex: none; width: 36px; height: 36px; border-radius: 12px; background: var(--pick-soft); display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.shopname .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.shopname .name::first-letter { text-transform: uppercase; }
+.shopname .qty { flex: none; font-size: 12px; font-weight: 700; color: var(--pick, var(--accent)); background: var(--pick-soft); border-radius: 10px; padding: 3px 8px; white-space: nowrap; }
+.shopname .box { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--hint); display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 800; }
+.shopdel { flex: none; border: 0; background: none; color: var(--hint); opacity: .55; font-size: 14px; padding: 12px 0 12px 12px; }
+.shoprow.done .name { color: var(--hint); text-decoration: line-through; }
+.shoprow.done .pic { opacity: .45; filter: grayscale(.7); }
+.shoprow.done .box { background: #2fa35a; border-color: #2fa35a; color: #fff; }
+.shopempty { text-align: center; color: var(--hint); padding: 26px 10px 10px; }
+.shopempty .big { font-size: 46px; margin-bottom: 6px; }
+.shopfoot { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); z-index: 2; display: flex; gap: 8px; background: var(--bg); margin-top: 10px; padding: 10px 0 calc(16px + env(safe-area-inset-bottom)); margin-bottom: calc(-16px - env(safe-area-inset-bottom)); }
+.shopfoot input { flex: 1; min-width: 0; border: 1px solid rgba(128, 128, 128, .18); background: var(--card); color: var(--text); border-radius: 14px; padding: 0 14px; font-size: 16px; outline: none; }
+.shopfoot .btn { width: auto; flex: none; min-width: 120px; margin: 0; }
