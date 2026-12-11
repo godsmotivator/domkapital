@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from . import bills, debts
+from . import bills, debts, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
@@ -300,6 +300,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
             "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
+            "shop_left": sum(not i["done"] for i in await db.shop_list(uid)),
             "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
@@ -747,6 +748,54 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
     @routes.delete("/api/goal")
     async def goal_delete(request: web.Request):
         return web.json_response({"deleted": await db.delete_goal(request["uid"])})
+
+    # ---- shopping list ---------------------------------------------------------
+    @routes.get("/api/shopping")
+    async def shop_get(request: web.Request):
+        return web.json_response({"items": await db.shop_list(request["uid"]), "currency": settings.currency})
+
+    @routes.post("/api/shopping")
+    async def shop_post(request: web.Request):
+        try:
+            names = shopping.split_items(str((await request.json())["text"])[:2000])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not names:
+            return web.json_response({"error": "bad_request"}, status=400)
+        return web.json_response({"added": await db.shop_add(request["uid"], names, shopping.MAX_ITEMS)})
+
+    @routes.patch("/api/shopping/{sid}")
+    async def shop_patch(request: web.Request):
+        sid = as_id(request.match_info["sid"])
+        try:
+            done = bool((await request.json())["done"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        ok = sid is not None and await db.shop_mark(request["uid"], sid, done)
+        return web.json_response({"ok": bool(ok)}, status=200 if ok else 404)
+
+    @routes.delete("/api/shopping/{sid}")
+    async def shop_remove(request: web.Request):
+        sid = as_id(request.match_info["sid"])
+        ok = sid is not None and await db.shop_delete(request["uid"], sid)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    @routes.post("/api/shopping/bought")
+    async def shop_bought(request: web.Request):
+        """Take the bought items off the list; with a sum, write it down as one expense."""
+        try:
+            raw = (await request.json()).get("amount")
+            amount = round(float(raw), 2) if raw not in (None, "") else None
+        except (ValueError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if amount is not None and not (0 < amount < 1e12):
+            return web.json_response({"error": "bad_request"}, status=400)
+        uid = request["uid"]
+        names = [i["name"] for i in await db.shop_list(uid) if i["done"]]
+        removed = await db.shop_clear_done(uid)
+        if removed and amount:   # only the request that really took the items off writes the expense
+            await db.add(uid, amount, ("покупки: " + ", ".join(names))[:100], "Продукты")
+        return web.json_response({"removed": removed, "recorded": bool(removed and amount)})
 
     @routes.get("/api/recurring")
     async def recurring_list(request: web.Request):

@@ -1,0 +1,61 @@
+import pytest
+
+from app import shopping
+from app.db import Database
+from tests.test_access import OWNER, w  # noqa: F401  (fixture)
+from tests.test_api import H, client  # noqa: F401  (fixture)
+
+
+@pytest.mark.parametrize("text,items", [
+    ("купить молоко, хлеб и яйца", ["молоко", "хлеб", "яйца"]),
+    ("Нужно купить соль", ["соль"]),
+    ("в список порошок", ["порошок"]),
+    ("добавь в список покупок: сок 2 пачки", ["сок 2 пачки"]),
+    ("список покупок", []),
+    ("что купить?", []),
+])
+def test_parse(text, items):
+    assert shopping.parse(text) == items
+
+
+@pytest.mark.parametrize("text", ["кофе 8", "купил молоко 5", "купить телевизор 500 до 20 числа", "купить", "список трат"])
+def test_other_messages_are_left_alone(text):
+    assert shopping.parse(text) is None
+
+
+async def test_list_in_database():
+    db = Database(":memory:")
+    await db.connect()
+    assert await db.shop_add(1, ["Молоко", "хлеб", "молоко"]) == ["Молоко", "хлеб"]
+    milk, bread = await db.shop_list(1)
+    assert not await db.shop_mark(2, milk["id"], True) and not await db.shop_delete(2, milk["id"])
+    assert await db.shop_mark(1, milk["id"], True)
+    assert [i["name"] for i in await db.shop_list(1)] == ["хлеб", "Молоко"]
+    assert await db.shop_add(1, ["молоко"]) == ["молоко"]          # wanted again
+    assert not any(i["done"] for i in await db.shop_list(1))
+    assert await db.shop_add(2, ["чай"]) == ["чай"] and len(await db.shop_list(1)) == 2
+    assert await db.shop_clear_done(1) == 0
+    assert await db.shop_add(1, ["a", "b", "c"], limit=3) == ["a"]
+
+
+async def test_list_in_chat(w):  # noqa: F811
+    reply = (await w.say(OWNER, "купить молоко, хлеб"))[0]
+    assert "Добавил в список: молоко, хлеб" in reply.text
+    buttons = reply.reply_markup.inline_keyboard
+    assert [row[0].text for row in buttons] == ["✓ молоко", "✓ хлеб"]
+    await w.press(OWNER, buttons[0][0].callback_data)
+    again = (await w.say(OWNER, "список"))[0]
+    assert [row[0].text for row in again.reply_markup.inline_keyboard] == ["✓ хлеб"]
+
+
+async def test_list_through_api(client):  # noqa: F811
+    c, db = client
+    assert (await c.post("/api/shopping", json={"text": "сок, сыр"}, headers=H())).status == 200
+    items = (await (await c.get("/api/shopping", headers=H())).json())["items"]
+    assert (await c.patch(f"/api/shopping/{items[0]['id']}", json={"done": True}, headers=H())).status == 200
+    assert (await c.post("/api/shopping/bought", json={"amount": -1}, headers=H())).status == 400
+    first = await (await c.post("/api/shopping/bought", json={"amount": 12.5}, headers=H())).json()
+    second = await (await c.post("/api/shopping/bought", json={"amount": 12.5}, headers=H())).json()
+    assert first == {"removed": 1, "recorded": True} and second == {"removed": 0, "recorded": False}
+    summary = await (await c.get("/api/summary?period=day", headers=H())).json()
+    assert summary["shop_left"] == 1 and summary["expense"] == 12.5

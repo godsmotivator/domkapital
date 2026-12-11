@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, InlineKeyboardButton,
@@ -14,7 +15,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, 
                            MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
-from . import bills, debts
+from . import bills, debts, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
 from .api import make_app
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
@@ -71,6 +72,7 @@ HELP = (
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
     "/balance — сверить баланс (пример: «на руках 11» или «наличные 40, карта 25»)\n"
+    "/list — список покупок (пример: «купить молоко, хлеб»)\n"
     "/debts — долги (пример: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200»)\n"
     "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
     "/users — пригласить или отключить людей (только владелец)\n"
@@ -225,6 +227,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
+        wanted = shopping.parse(text)
+        if wanted is not None:
+            await show_list(msg, wanted)
+            return
         actual = parse_actual(normalize_numbers(clean))
         if actual is not None:
             await reconcile(msg, actual)
@@ -264,6 +270,39 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
             await save(msg, items, tags, note)
+
+    def list_view(items: list[dict]) -> tuple[str, InlineKeyboardMarkup | None]:
+        left = [i for i in items if not i["done"]]
+        if not items:
+            return "🛒 Список пуст. Напишите: «купить молоко, хлеб».", None
+        if not left:
+            return "🛒 Всё куплено. Сумму можно записать в приложении, кнопка «Покупки».", None
+        rows = [[InlineKeyboardButton(text=f"✓ {i['name']}", callback_data=f"shop:{i['id']}")] for i in left[:40]]
+        return f"🛒 Купить: {len(left)}. Нажмите на товар, когда положите в корзину.", InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def show_list(msg: Message, names: list[str]) -> None:
+        uid = acc()
+        added = await db.shop_add(uid, names, shopping.MAX_ITEMS) if names else []
+        body, keys = list_view(await db.shop_list(uid))
+        if names:
+            head = "Добавил в список: " + ", ".join(added) if added else "Это уже есть в списке."
+            body = head[:1000] + chr(10) + body
+        await msg.answer(body, reply_markup=keys)
+
+    @router.message(Command("list"))
+    async def list_cmd(msg: Message, command: CommandObject) -> None:
+        await show_list(msg, shopping.split_items(command.args or ""))
+
+    @router.callback_query(F.data.startswith("shop:"))
+    async def shop_cb(cb: CallbackQuery) -> None:
+        raw = cb.data.split(":", 1)[1]
+        ok = raw.isdigit() and await db.shop_mark(acc(), int(raw), True)
+        await cb.answer("Отметил" if ok else "Этого уже нет в списке")
+        body, keys = list_view(await db.shop_list(acc()))
+        try:
+            await cb.message.edit_text(body, reply_markup=keys)
+        except TelegramBadRequest:  # the message is already up to date or too old
+            pass
 
     async def reconcile(msg: Message, actual: float) -> None:
         uid = acc()

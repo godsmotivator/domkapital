@@ -108,6 +108,12 @@ CREATE TABLE IF NOT EXISTS notices (
     key TEXT NOT NULL,
     PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS shopping (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS members (
     user_id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL,
@@ -613,6 +619,49 @@ class Database:
     async def debt_users(self) -> list[int]:
         cur = await self.conn.execute("SELECT DISTINCT user_id FROM debts WHERE remaining>0.000001")
         return [r[0] for r in await cur.fetchall()]
+
+    # --- shopping list
+    async def shop_list(self, user_id: int) -> list[dict]:
+        """Still to buy first, in the order they were written down."""
+        cur = await self.conn.execute("SELECT id, name, done FROM shopping WHERE user_id=? ORDER BY done, id", (user_id,))
+        return [{"id": i, "name": n, "done": bool(d)} for i, n, d in await cur.fetchall()]
+
+    async def shop_add(self, user_id: int, names: list[str], limit: int = 100) -> list[str]:
+        """Add what is not on the list yet; a bought item that is wanted again goes back to «to buy»."""
+        added = []
+        rows = {r["name"].casefold(): r for r in await self.shop_list(user_id)}
+        count = len(rows)
+        for name in names:
+            old = rows.get(name.casefold())
+            if old and not old["done"]:
+                continue
+            if old:
+                await self.conn.execute("UPDATE shopping SET done=0 WHERE id=?", (old["id"],))
+            elif count < limit:
+                await self.conn.execute("INSERT INTO shopping(user_id, name) VALUES (?,?)", (user_id, name))
+                count += 1
+            else:
+                continue
+            rows[name.casefold()] = {"id": old["id"] if old else None, "done": False}
+            added.append(name)
+        await self.conn.commit()
+        return added
+
+    async def shop_mark(self, user_id: int, item_id: int, done: bool) -> bool:
+        cur = await self.conn.execute("UPDATE shopping SET done=? WHERE id=? AND user_id=?",
+                                      (int(done), item_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def shop_delete(self, user_id: int, item_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM shopping WHERE id=? AND user_id=?", (item_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def shop_clear_done(self, user_id: int) -> int:
+        cur = await self.conn.execute("DELETE FROM shopping WHERE user_id=? AND done=1", (user_id,))
+        await self.conn.commit()
+        return cur.rowcount
 
     # --- piggy bank goal and one-time notices
     async def get_goal(self, user_id: int) -> dict | None:

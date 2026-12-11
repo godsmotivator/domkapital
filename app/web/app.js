@@ -623,6 +623,49 @@ function eyeButton() {
   b.onclick = () => { S.hide = !S.hide; try { localStorage.setItem("hideSums", S.hide ? "1" : "0"); } catch (e) {} haptic("tap"); refresh(); };
   return b;
 }
+async function openShopping() {
+  let data;
+  try { data = await api("/api/shopping"); } catch (e) { return toast("Не получилось открыть список"); }
+  openSheet(sh => {
+    const add = input("text", "", {placeholder: "молоко, хлеб, яйца", maxLength: 500, enterKeyHint: "done"});
+    const list = el("div", "card flush"), foot = el("div");
+    const sum = input("text", "", {inputMode: "decimal", placeholder: "можно пропустить"});
+    const reload = async () => { data = await api("/api/shopping"); draw(); refresh(true); };
+    const act = async job => { try { await job(); await reload(); } catch (e) { toast("Не получилось, попробуйте ещё раз"); } };
+    const submit = () => {
+      const text = add.value.trim(); if (!text) return add.focus();
+      add.value = ""; haptic("tap"); act(() => send("POST", "/api/shopping", {text}));
+    };
+    const draw = () => {
+      list.replaceChildren(); foot.replaceChildren();
+      if (!data.items.length) list.append(el("div", "empty", "Список пуст. Впишите, что нужно купить."));
+      for (const i of data.items) {
+        const row = el("div", "shoprow" + (i.done ? " done" : ""));
+        const tick = el("button", "shopname"); tick.type = "button";
+        tick.append(el("span", "box", i.done ? "✓" : ""), el("span", "", i.name));
+        tick.onclick = () => { haptic("tap"); act(() => send("PATCH", "/api/shopping/" + i.id, {done: !i.done})); };
+        const del = el("button", "recdel", "✕"); del.type = "button"; del.setAttribute("aria-label", "Убрать");
+        del.onclick = () => act(() => send("DELETE", "/api/shopping/" + i.id));
+        row.append(tick, del); list.append(row);
+      }
+      if (data.items.some(i => i.done)) {
+        const done = el("button", "btn", "Убрать купленное");
+        done.onclick = () => {
+          const raw = sum.value.trim(), amount = raw ? num(raw) : null;
+          if (raw && !(amount > 0)) return toast("Сумма не похожа на число");
+          done.disabled = true;
+          act(async () => { const r = await send("POST", "/api/shopping/bought", {amount}); sum.value = ""; haptic("success"); toast(r.recorded ? "Записал в расходы" : "Убрал купленное"); });
+        };
+        foot.append(field("Сколько потратили, " + data.currency, sum), done);
+      }
+    };
+    const plus = el("button", "btn ghost", "＋ Добавить"); plus.onclick = submit;
+    add.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+    sh.append(el("div", "grab"), el("h3", "", "🛒 Список покупок"), field("Что купить (можно несколько через запятую)", add), plus,
+      el("div", "label", "В списке"), list, foot);
+    draw();
+  });
+}
 function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
@@ -651,7 +694,12 @@ function renderOverview(s, recent) {
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
   if (S.view.code !== "GEL") chips.append(el("span", "chip", "1 " + S.view.symbol + " = " + plain(S.view.rate) + " " + S.cur + " · " + S.view.source));
   if (chips.children.length) hero.append(chips);
-  if (!s.back) { const check = el("button", "reconcile", "⚖️ Сверить баланс"); check.onclick = () => openReconcile(s.balance); hero.append(check); }
+  if (!s.back) {
+    const acts = el("div", "heroacts");
+    const check = el("button", "reconcile", "⚖️ Сверить баланс"); check.onclick = () => openReconcile(s.balance);
+    const shop = el("button", "reconcile", "🛒 Покупки" + (s.shop_left ? " · " + s.shop_left : "")); shop.onclick = openShopping;
+    acts.append(check, shop); hero.append(acts);
+  }
   root.append(hero);
 
   if (s.bills_due && s.bills_due.length) {
