@@ -230,3 +230,88 @@ a.linkrow, .linkrow { display: flex; justify-content: space-between; width: 100%
 .picksearch { width: 100%; border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font-size: 16px; outline: none; margin-bottom: 8px; }
 .rec.cur.on { font-weight: 600; }
 .reconcile { border: 0; background: var(--bg); color: var(--accent); border-radius: 10px; padding: 8px 12px; margin-top: 12px; font-size: 13px; }
+
+/* ---------- look: gradients, depth and motion on top of the Telegram theme ---------- */
+:root {
+  --brand: linear-gradient(135deg, #3d8bfd 0%, #6a5cff 55%, #9b4dff 100%);
+  --glow: 0 8px 22px rgba(106, 92, 255, .35);
+  --shadow: 0 6px 18px rgba(0, 0, 0, .09);
+  --radius: 20px;
+}
+.card { border: 1px solid rgba(128, 128, 128, .12); box-shadow: var(--shadow); }
+.label { color: var(--text); font-size: 15px; font-weight: 700; margin: 22px 4px 10px; }
+.ico { width: 42px; height: 42px; border-radius: 14px; font-size: 21px; }
+.rec .a { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* touch feedback */
+button { transition: transform .12s ease, filter .12s ease, background-color .2s ease; }
+button:active:not(:disabled) { transform: scale(.96); filter: brightness(1.1); }
+.rec:active:not(:disabled), .linkrow:active { transform: scale(.985); }
+
+/* primary controls */
+.btn { background: var(--brand); color: #fff; border-radius: 14px; padding: 14px; box-shadow: var(--glow); }
+.btn.ghost, .btn.danger { background: var(--card); box-shadow: none; border: 1px solid rgba(128, 128, 128, .18); }
+.bill .paybtn, .filters button.on, .filters button.flt.on, .chips button.on { background: var(--brand); color: #fff; }
+.seg { border-radius: 16px; padding: 4px; }
+.seg button { border-radius: 12px; font-weight: 600; }
+.seg button.on { background: var(--brand); color: #fff; box-shadow: var(--glow); }
+.pnav button { width: 44px; height: 34px; border-radius: 12px; }
+
+/* balance card */
+.hero:not(.piggy-hero) { background: var(--brand); color: #fff; border: 0; box-shadow: var(--glow); padding: 18px 16px; overflow: hidden; }
+.hero:not(.piggy-hero)::before { content: ""; position: absolute; width: 220px; height: 220px; right: -70px; top: -90px; border-radius: 50%; background: rgba(255, 255, 255, .13); pointer-events: none; }
+.hero:not(.piggy-hero)::after { content: ""; position: absolute; width: 140px; height: 140px; right: 40px; bottom: -90px; border-radius: 50%; background: rgba(255, 255, 255, .09); pointer-events: none; }
+.hero:not(.piggy-hero) > * { position: relative; z-index: 1; }
+.hero:not(.piggy-hero) > .viewcur { position: absolute; top: 14px; right: 14px; }
+.hero:not(.piggy-hero) .muted, .hero:not(.piggy-hero) .delta { color: rgba(255, 255, 255, .82) !important; }
+.hero:not(.piggy-hero) .big { font-size: 40px; font-weight: 800; color: #fff !important; font-variant-numeric: tabular-nums; }
+.hero:not(.piggy-hero) .big.neg { color: #ffd0d0 !important; }
+.hero .sub { gap: 10px; }
+.hero:not(.piggy-hero) .sub span { flex: 1; min-width: 0; background: rgba(255, 255, 255, .17); border-radius: 14px; padding: 9px 12px; color: rgba(255, 255, 255, .85); font-size: 12px; }
+.hero:not(.piggy-hero) .sub b { display: block; margin-top: 2px; font-size: 17px; color: #fff !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero:not(.piggy-hero) .chip, .hero:not(.piggy-hero) .viewcur { background: rgba(255, 255, 255, .2); color: #fff; }
+.reconcile { background: rgba(255, 255, 255, .2); color: #fff; border-radius: 14px; padding: 10px 14px; font-weight: 600; margin-top: 12px; }
+
+/* piggy bank */
+.piggy-hero { background: linear-gradient(135deg, #ff6fa5 0%, #ff8a70 55%, #ffb25c 100%); color: #fff; border: 0; box-shadow: 0 8px 22px rgba(255, 111, 145, .35); }
+.piggy-hero .muted { color: rgba(255, 255, 255, .88); }
+.piggy-hero .pig { font-size: 56px; }
+.piggy-hero .big { font-size: 40px; font-weight: 800; }
+.piggy-hero .btn { background: #fff; color: #d9416f; box-shadow: none; }
+.piggy-hero .btn.ghost { background: rgba(255, 255, 255, .24); color: #fff; border: 0; }
+
+/* progress and charts */
+.track { height: 10px; border-radius: 6px; }
+.fill { background: var(--brand); border-radius: 6px; }
+.fill.warn { background: linear-gradient(90deg, #ffb020, #ff8a00); }
+.fill.over { background: linear-gradient(90deg, #ff6b6b, #e5484d); }
+.bar i { background: var(--brand); border-radius: 6px 6px 3px 3px; }
+.bar.sel i { background: linear-gradient(180deg, #4fe08a, #2fa35a); }
+
+/* bottom bar */
+.nav { border-top: 0; border-radius: 22px 22px 0 0; box-shadow: 0 -6px 24px rgba(0, 0, 0, .14); }
+.nav .in { padding-top: 4px; }
+.nav button.tab { font-weight: 600; gap: 3px; }
+.nav button.tab span:first-child { width: 36px; height: 28px; border-radius: 14px; display: flex; align-items: center; justify-content: center; filter: none; opacity: 1; }
+.nav button.tab svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.nav button.tab.on span:first-child { background: rgba(106, 92, 255, .18); }
+.nav button.tab.on { color: #7c6cff; }
+.fab { width: 58px; height: 58px; font-size: 32px; background: var(--brand); color: #fff; margin-top: -26px; border: 4px solid var(--bg); box-shadow: var(--glow); }
+
+/* sheets and fields */
+.sheet { border-radius: 26px 26px 0 0; }
+.field input, .field select, .search, .cursel { border: 1px solid rgba(128, 128, 128, .14); border-radius: 14px; }
+.field input:focus, .search:focus, .picksearch:focus, .calc input:focus { border-color: #7c6cff; }
+.cats button { border-radius: 14px; border: 1px solid rgba(128, 128, 128, .12); }
+.cats button.on { outline: 2px solid #7c6cff; background: rgba(106, 92, 255, .14); }
+
+/* motion */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes slide { from { transform: translateY(60px); opacity: .4; } }
+main > section:not([hidden]) { animation: rise .28s ease-out; }
+.sheet-bg.on .sheet { animation: slide .24s ease-out; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* settings: every row starts on the same line and is separated from the next */
+#page-more .card.flush .linkrow { padding: 14px 0; }
+#page-more .card.flush > * + * { border-top: 1px solid var(--line); }
