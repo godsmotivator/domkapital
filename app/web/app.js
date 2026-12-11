@@ -1674,48 +1674,72 @@ function openClear() {
 }
 
 /* ---------- more ---------- */
+/* one line of the «Ещё» page: a coloured icon, what it is, what it does, its current value */
+function setRow(icon, tint, title, hint, tail, tag = "button") {
+  const row = el(tag, "set"), ico = el("span", "ico", icon), text = el("span", "txt");
+  if (tag === "button") row.type = "button";
+  ico.style.background = tint + "2e";
+  text.append(el("b", "", title)); if (hint) text.append(el("small", "", hint));
+  row.append(ico, text); if (tail) row.append(tail);
+  return row;
+}
+function linkSet(icon, tint, title, hint, onclick, value) {
+  const tail = el("span", "tail");
+  if (value) tail.append(el("span", "val", value));
+  tail.append(el("span", "go", "›"));
+  const row = setRow(icon, tint, title, hint, tail); row.onclick = onclick;
+  return row;
+}
+function switchSet(icon, tint, title, hint, key, on, said) {
+  const box = input("checkbox", ""); box.className = "switch"; box.checked = on;
+  box.onchange = async () => {
+    try { await send("POST", "/api/settings", {[key]: box.checked}); haptic("success"); toast(said + (box.checked ? ": включено" : ": выключено")); }
+    catch (e) { box.checked = !box.checked; toast("Не получилось сохранить"); }
+  };
+  return setRow(icon, tint, title, hint, box, "label");
+}
 async function renderMore() {
   const root = $("page-more"); root.replaceChildren(el("div", "skeleton"));
   let st; try { st = await api("/api/settings"); } catch (e) { return fatal(e); }
-  root.replaceChildren(el("div", "label", "Настройки"));
-  const card = el("div", "card flush");
+  root.replaceChildren();
+  const section = (title, ...rows) => {
+    const card = el("div", "card flush"); card.append(...rows.filter(Boolean));
+    root.append(el("div", "label", title), card);
+  };
+  const manual = el("button", "btn", "✍️ Добавить запись вручную"); manual.onclick = () => openAdd();
+  root.append(manual);
+
+  const money = S.view.code === "GEL" ? S.cur + " GEL" : vsym() + (vsym() === S.view.code ? "" : " " + S.view.code);
+  section("Деньги",
+    linkSet("💱", "#22c55e", "Основная валюта", "В ней суммы и ввод", openViewPicker, money),
+    linkSet("🎯", "#ef4444", "Лимиты", "Сколько тратить в месяц", () => setPage("limits")),
+    linkSet("🔁", "#f59e0b", "Повторяющиеся платежи", "Записываются сами", openRecurring),
+    linkSet("🗂", "#eab308", "Категории", "Свои названия и значки", openCategories),
+    linkSet("✈️", "#3b82f6", "Режим поездки", "Траты в местной валюте", openTrip, S.trip ? S.trip.name : ""));
+
+  section("Напоминания",
+    switchSet("🌙", "#8b5cf6", "Вечером", "В 21:00, если за день пусто", "evening", st.evening, "Напоминание"),
+    switchSet("🗓", "#06b6d4", "Итог недели", "По воскресеньям в 20:00", "digest", st.digest, "Итог недели"));
+
   const tz = el("select"); st.timezones.forEach(z => tz.append(new Option(z.replace("_", " "), z))); tz.value = st.timezone;
   tz.onchange = async () => { try { await send("POST", "/api/settings", {timezone: tz.value}); toast("Часовой пояс сохранён"); refresh(true); } catch (e) { toast("Не получилось сохранить"); } };
-  const r1 = el("div", "row"); r1.append(el("span", "", "Часовой пояс"), tz);
-  const lim = el("button", "linkrow"); lim.append(el("span", "", "🎯 Лимиты по категориям"), el("span", "muted", "›"));
-  lim.onclick = () => setPage("limits");
-  const vrow = el("button", "linkrow"); vrow.append(el("span", "", "💱 Основная валюта"), el("span", "muted", vsym() + " ›"));
-  vrow.onclick = openViewPicker;
-  const rec = el("button", "linkrow"); rec.append(el("span", "", "🔁 Повторяющиеся платежи"), el("span", "muted", "›"));
-  rec.onclick = openRecurring;
-  const dg = el("label", "row"), box = input("checkbox", ""); box.checked = st.digest;
-  box.onchange = async () => { try { await send("POST", "/api/settings", {digest: box.checked}); toast(box.checked ? "Итог недели включён" : "Итог недели выключен"); } catch (e) { box.checked = !box.checked; toast("Не получилось сохранить"); } };
-  dg.append(el("span", "", "Итог недели в чат (вс, 20:00)"), box);
-  const cats = el("button", "linkrow"); cats.append(el("span", "", "🗂 Категории"), el("span", "muted", "›"));
-  cats.onclick = openCategories;
-  if (st.role === "owner") {
-    const us = el("button", "linkrow"); us.append(el("span", "", "👥 Пользователи"), el("span", "muted", "›"));
-    us.onclick = openUsers; card.append(us);
-  }
-  const ev = el("label", "row"), evbox = input("checkbox", ""); evbox.checked = st.evening;
-  evbox.onchange = async () => { try { await send("POST", "/api/settings", {evening: evbox.checked}); toast(evbox.checked ? "Напоминание включено" : "Напоминание выключено"); } catch (e) { evbox.checked = !evbox.checked; toast("Не получилось сохранить"); } };
-  ev.append(el("span", "", "Напоминать в 21:00, если нет записей"), evbox);
-  const looks = el("button", "linkrow"); looks.append(el("span", "", "🎨 Оформление: тема и цвета"), el("span", "muted", "›"));
-  looks.onclick = openLook;
-  const memo = el("button", "linkrow"); memo.append(el("span", "", "❓ Что умеет бот"), el("span", "muted", "›"));
-  memo.onclick = openHelp;
-  const tripRow = el("button", "linkrow"); tripRow.append(el("span", "", "✈️ Режим поездки"), el("span", "muted", S.trip ? S.trip.name + " ›" : "›"));
-  tripRow.onclick = openTrip;
-  const manual = el("button", "linkrow"); manual.append(el("span", "", "✍️ Добавить запись вручную"), el("span", "muted", "›"));
-  manual.onclick = () => openAdd();
-  card.append(memo, manual, looks, tripRow, cats, r1, vrow, lim, rec, dg, ev); root.append(card);
-  root.append(el("div", "label", "Данные"));
-  const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
-  exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
-  root.append(exp);
-  const clr = el("button", "btn danger", "🗑 Очистить историю"); clr.style.marginTop = "8px"; clr.onclick = openClear; if (st.role !== "shared") root.append(clr);
+  section("Приложение",
+    linkSet("🎨", "#ec4899", "Оформление", "Тема и цвета", openLook),
+    setRow("🕒", "#64748b", "Часовой пояс", "", tz, "div"),
+    st.role === "owner" ? linkSet("👥", "#6366f1", "Пользователи", "Кому открыт бот", openUsers) : null,
+    linkSet("❓", "#f43f5e", "Что умеет бот", "Примеры фраз", openHelp));
+
+  const exp = linkSet("📤", "#14b8a6", "Выгрузить в Excel", "Файл придёт в чат с ботом", async () => {
+    exp.disabled = true;
+    try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); }
+    catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; }
+  });
+  let clr = null;
+  if (st.role !== "shared") { clr = linkSet("🗑", "#ef4444", "Очистить историю", "30 дней можно вернуть", openClear); clr.classList.add("warn"); }
+  section("Данные", exp, clr);
+
   if (tg) { const c = el("button", "btn ghost", "Закрыть приложение"); c.onclick = () => tg.close(); root.append(c); }
-  root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере. Через чат можно писать «кофе 8» или отправлять голосовые."));
+  root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере."));
 }
 
 /* ---------- navigation & loading ---------- */
