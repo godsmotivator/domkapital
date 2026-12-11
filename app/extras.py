@@ -17,7 +17,7 @@ _MOVE = re.compile(rf"^(?P<dir>в конверт|из конверта)\s+(?P<na
 _TRIP_END = re.compile(r"^(?:конец поездки|закончить поездку|поездка (?:окончена|закончена)|вернулся из поездки)[.!]?$",
                        re.IGNORECASE)
 _TRIP = re.compile(r"^поездка(?:\s+в)?(?:\s+(?P<rest>\D+?))?[.!?]?$", re.IGNORECASE)
-_EVENT = re.compile(r"^(?P<what>день рождения|др|праздник|годовщина)\s+(?P<who>.+?)\s+(?P<d>\d{1,2})"
+_EVENT = re.compile(r"^(?P<what>день рождения|др|праздник|годовщина|(?:важная )?дата)\s+(?P<who>.+?)\s+(?P<d>\d{1,2})"
                     r"(?:[./](?P<m>\d{1,2})(?:[./](?P<y1>\d{4}))?"
                     r"|\s+(?P<month>[а-яё]+)(?:\s+(?P<y2>\d{4})(?:\s*(?:года|г\.?))?)?)$", re.IGNORECASE)
 _LARI = re.compile(r"лари|₾|\bgel\b", re.IGNORECASE)
@@ -48,8 +48,15 @@ def parse(text: str) -> tuple | None:
         if not valid_date(day, month, year):
             return None
         who, what = m["who"].strip()[:40], m["what"].lower()
-        name = who if what == "праздник" else f"{'день рождения' if what == 'др' else what} {who}"
-        return "event", name[:1].upper() + name[1:], day, month, year
+        if what == "годовщина":
+            kind, name = "date", f"годовщина {who}"
+        elif what.endswith("дата"):
+            kind, name = "date", who
+        elif what == "праздник":
+            kind, name = "holiday", who
+        else:
+            kind, name = "birthday", f"день рождения {who}"
+        return "event", name[:1].upper() + name[1:], day, month, year, kind
     return None
 
 
@@ -92,6 +99,17 @@ def trip_report(trip: dict, totals: dict, money, local_money) -> str:
 
 
 # --- dates to remember -------------------------------------------------------
+KINDS = {"birthday": "🎂", "holiday": "🎉", "date": "⭐"}
+
+
+def kind_of(name: str) -> str:
+    """For dates saved before there were sections."""
+    name = name.lower()
+    if name.startswith(("день рождения", "др ")):
+        return "birthday"
+    return "date" if name.startswith("годовщина") else "holiday"
+
+
 def valid_date(day: int, month: int, year: int | None = None) -> bool:
     if year is not None and not 1900 <= year <= date.today().year:
         return False
@@ -133,7 +151,7 @@ def event_view(rows: list[dict], today: date) -> list[dict]:
     out = []
     for r in rows:
         when = next_date(r["day"], r["month"], today)
-        view = {**r, "date": when.isoformat(), "days_left": (when - today).days, "turns": "", "age": ""}
+        view = {**r, "kind": r.get("kind") or kind_of(r["name"]), "date": when.isoformat(), "days_left": (when - today).days, "turns": "", "age": ""}
         if r.get("year") and when.year > r["year"]:
             n = when.year - r["year"]
             view["turns"] = f"{n} {years_word(n)}"
@@ -162,11 +180,12 @@ async def due_events(db, settings, now: datetime) -> list[tuple[int, str, str]]:
             key = f"{'eventday' if e['days_left'] == 0 else 'event'}:{e['id']}:{e['date']}"
             if await db.noticed(user_id, key):
                 continue
-            text = f"🎁 {e['name']}: {when_text(e['days_left'])}, {int(e['date'][8:])} {MONTHS_GEN[int(e['date'][5:7]) - 1]}."
+            text = f"{KINDS[e['kind']]} {e['name']}: {when_text(e['days_left'])}, {int(e['date'][8:])} {MONTHS_GEN[int(e['date'][5:7]) - 1]}."
             if e["turns"]:
-                text += f" Исполн{'яется' if e['days_left'] == 0 else 'ится'} {e['turns']}."
+                verb = ("Исполняется" if e["days_left"] == 0 else "Исполнится") if e["kind"] == "birthday" else "Лет с этого дня:"
+                text += f" {verb} {e['turns']}."
             usual = await db.average_expense(user_id, "Подарки")
-            if usual and e["days_left"]:
+            if usual and e["days_left"] and e["kind"] != "date":
                 text += f"\nНа подарки у вас в среднем уходит {usual:,.0f} {settings.currency}.".replace(",", " ")
             out.append((user_id, key, text))
     return out

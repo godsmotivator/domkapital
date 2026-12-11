@@ -382,3 +382,10 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .example { border: 1px solid rgba(128, 128, 128, .16); background: var(--card); color: var(--text); border-radius: 14px; padding: 8px 12px; font-size: 14px; text-align: left; }
 /* trip in progress, shown under the balance */
 .tripbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; margin-top: 10px; color: var(--text); text-align: left; font-size: 15px; }
+/* sections of the dates page */
+.evtabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px; }
+.evtabs button { border: 0; background: var(--card); color: var(--text); border-radius: var(--radius); padding: 10px 4px; font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.evtabs .i { font-size: 24px; }
+.evtabs b { font-size: 12px; opacity: .65; }
+.evtabs button.on { background: var(--brand); color: var(--on-brand); }
+#page-bills .tagchips .chip { background: var(--card); padding: 8px 13px; }

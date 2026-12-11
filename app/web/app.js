@@ -997,7 +997,7 @@ const HELP = [
   ["🐷 Копилка", ["в копилку 100", "в копилку 0.01 btc", "из копилки 50"]],
   ["✉️ Конверты", ["новый конверт отпуск 2000", "в конверт отпуск 100", "из конверта отпуск 50"]],
   ["✈️ Поездка", ["поездка Ташкент сум", "поездка", "конец поездки"], "В поездке суммы без валюты считаются в местных деньгах."],
-  ["🎁 Даты", ["день рождения мамы 18 декабря 1970", "праздник годовщина 12.05"], "Напомню за неделю и в сам день."],
+  ["🎁 Даты", ["день рождения мамы 18 декабря 1970", "праздник Новый год 01.01", "годовщина свадьбы 12.05.2015"], "Напомню за неделю и в сам день."],
   ["🤝 Долги", ["дал в долг Гиоргию 100 до пятницы", "занял у Нино 200", "Гиоргий вернул 40"]],
   ["📅 Оплаты и повторы", ["оплатить интернет 50 до 15 числа", "каждый месяц 5 числа аренда 1200"]],
   ["🔔 Сигналы по курсу", ["напиши, когда доллар поднимется выше 2,70", "сообщи, когда SOL будет выше 70"]],
@@ -1457,48 +1457,104 @@ function openTrip() {
 }
 
 /* ---------- dates to remember ---------- */
+const EVENT_KINDS = {
+  birthday: {icon: "🎂", tab: "Рождения", add: "＋ Добавить день рождения", title: "День рождения", example: "День рождения мамы",
+    when: "Дата рождения: день.месяц.год", note: "С годом покажу, сколько исполнится и сколько уже прожито. Год можно не писать.",
+    empty: "Добавьте дни рождения близких.", age: "Прожито: "},
+  holiday: {icon: "🎉", tab: "Праздники", add: "＋ Добавить праздник", title: "Праздник", example: "Новый год",
+    when: "Дата: день.месяц", note: "Повторяется каждый год.", empty: "Добавьте важные праздники или выберите из готовых ниже.", age: "Прошло: "},
+  date: {icon: "⭐", tab: "Важные", add: "＋ Добавить важную дату", title: "Важная дата", example: "Годовщина свадьбы",
+    when: "Дата: день.месяц.год", note: "С годом покажу, сколько лет прошло. Год можно не писать.",
+    empty: "Свадьба, переезд, первая работа: всё, что хочется помнить.", age: "Прошло: "},
+};
+const HOLIDAYS = [["Новый год", 1, 1], ["Рождество", 7, 1], ["День влюблённых", 14, 2], ["23 февраля", 23, 2], ["8 марта", 8, 3],
+  ["День независимости Грузии", 26, 5]];
 async function loadEvents(quiet) {
   const r = await api("/api/events");
-  const key = "events|" + JSON.stringify(r);
+  const section = S.eventKind || "birthday", info = EVENT_KINDS[section];
+  const key = "events|" + section + JSON.stringify(r);
   if (quiet && key === S.lastKey) return;
   S.lastKey = key;
   const root = $("page-bills"); root.replaceChildren(billsSwitch());
-  const add = el("button", "btn", "＋ Добавить дату"); add.onclick = () => openEvent(null);
-  root.append(add);
+  const tabs = el("div", "evtabs");
+  for (const [k, v] of Object.entries(EVENT_KINDS)) {
+    const b = el("button", k === section ? "on" : ""); b.type = "button";
+    b.append(el("span", "i", v.icon), el("span", "", v.tab), el("b", "", String(r.events.filter(e => e.kind === k).length)));
+    b.onclick = () => { S.eventKind = k; loadEvents(); };
+    tabs.append(b);
+  }
+  const add = el("button", "btn", info.add); add.onclick = () => openEvent(null, section);
+  root.append(tabs, add);
+  const list = r.events.filter(e => e.kind === section);
   const card = el("div", "card flush"); card.style.marginTop = "12px";
-  for (const e of r.events) {
+  for (const e of list) {
     const row = el("div", "rec"), main = el("div", "main");
     main.append(el("div", "d", e.name), el("div", "m" + (e.days_left <= 7 ? " soon" : ""),
       niceDate(e.date) + " · " + (e.days_left === 0 ? "сегодня" : e.days_left === 1 ? "завтра" : "через " + e.days_left + " дн.")));
-    if (e.turns) main.append(el("div", "m", (e.days_left === 0 ? "Исполняется " : "Исполнится ") + e.turns));
-    if (e.age) main.append(el("div", "m", "Прожито: " + e.age));
+    if (e.turns && section === "birthday") main.append(el("div", "m", (e.days_left === 0 ? "Исполняется " : "Исполнится ") + e.turns));
+    if (e.turns && section !== "birthday") main.append(el("div", "m", (e.days_left === 0 ? "Сегодня " : "Будет ") + e.turns));
+    if (e.age) main.append(el("div", "m", info.age + e.age));
     main.firstChild.style.textTransform = "none";
-    main.onclick = () => openEvent(e); main.style.cursor = "pointer";
+    main.onclick = () => openEvent(e, section); main.style.cursor = "pointer";
     const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Убрать");
     del.onclick = async () => { try { await send("DELETE", "/api/events/" + e.id); refresh(true); } catch (x) { toast("Не получилось"); } };
-    row.append(el("div", "ico", "🎁"), main, del); card.append(row);
+    row.append(el("div", "ico", info.icon), main, del); card.append(row);
   }
-  if (!r.events.length) card.append(el("div", "empty", "Добавьте дни рождения и праздники."));
-  root.append(card, el("div", "hint", "Нажмите на запись, чтобы изменить. Бот напомнит за неделю и в сам день и подскажет, сколько обычно уходит на подарки."));
+  if (!list.length) card.append(el("div", "empty", info.empty));
+  root.append(card);
+  if (section === "holiday") {
+    const have = new Set(list.map(e => e.day + "." + e.month));
+    const left = HOLIDAYS.filter(([, day, month]) => !have.has(day + "." + month));
+    if (left.length) {
+      const box = el("div", "tagchips");
+      for (const [name, day, month] of left) {
+        const b = el("button", "chip", "＋ " + name);
+        b.onclick = async () => {
+          b.disabled = true;
+          try { await send("POST", "/api/events", {name, day, month, kind: "holiday"}); haptic("success"); refresh(true); }
+          catch (x) { b.disabled = false; toast("Не получилось"); }
+        };
+        box.append(b);
+      }
+      root.append(el("div", "label", "Добавить в одно касание"), box);
+    }
+  }
+  root.append(el("div", "hint", "Нажмите на запись, чтобы изменить. Бот напомнит за неделю и в сам день."));
 }
-function openEvent(e) {
+function openEvent(e, section) {
   openSheet(sh => {
-    sh.append(el("h3", "", e ? "Изменить дату" : "Новая дата"));
+    let kind = e ? e.kind : section;
     const two = n => String(n).padStart(2, "0");
-    const name = input("text", e ? e.name : "", {maxLength: 60, placeholder: "День рождения мамы"});
+    const title = el("h3");
+    const seg = el("div", "seg"); seg.style.marginBottom = "12px";
+    const name = input("text", e ? e.name : "", {maxLength: 60});
     const when = input("text", e ? two(e.day) + "." + two(e.month) + (e.year ? "." + e.year : "") : "",
-      {inputMode: "decimal", maxLength: 10, placeholder: "06.03.1950"});
+      {inputMode: "decimal", maxLength: 10});
+    const whenField = field("", when), note = el("div", "hint");
+    const buttons = Object.entries(EVENT_KINDS).map(([k, v]) => {
+      const b = el("button", "", v.title); b.type = "button"; b.onclick = () => { kind = k; paint(); };
+      seg.append(b); return [k, b];
+    });
+    const paint = () => {
+      const info = EVENT_KINDS[kind];
+      title.textContent = info.icon + " " + (e ? "Изменить" : "Новая запись");
+      buttons.forEach(([k, b]) => b.classList.toggle("on", k === kind));
+      name.placeholder = info.example; when.placeholder = kind === "holiday" ? "01.01" : "06.03.1990";
+      whenField.firstChild.textContent = info.when; note.textContent = info.note;
+    };
+    paint();
     const save = el("button", "btn", e ? "Сохранить" : "Запомнить");
     save.onclick = async () => {
       if (!name.value.trim()) return toast("Напишите, что за дата");
       const m = when.value.trim().match(/^(\d{1,2})[.,\/ ](\d{1,2})(?:[.,\/ ](\d{4}))?$/);
-      if (!m) return toast("Дата в виде 06.03.1950 или 06.03");
-      const body = {name: name.value, day: +m[1], month: +m[2], year: m[3] ? +m[3] : null};
-      try { await send(e ? "PUT" : "POST", e ? "/api/events/" + e.id : "/api/events", body); haptic("success"); closeSheet(); refresh(true); }
-      catch (x) { toast("Проверьте дату"); }
+      if (!m) return toast("Дата в виде 06.03.1990 или 06.03");
+      const body = {name: name.value, day: +m[1], month: +m[2], year: m[3] ? +m[3] : null, kind};
+      try {
+        await send(e ? "PUT" : "POST", e ? "/api/events/" + e.id : "/api/events", body);
+        S.eventKind = kind; haptic("success"); closeSheet(); refresh(true);
+      } catch (x) { toast("Проверьте дату"); }
     };
-    sh.append(field("Что отмечаем", name), field("Дата: день.месяц.год", when),
-      el("div", "hint", "С годом покажу, сколько исполнится и сколько уже прожито. Год можно не писать."), save);
+    sh.append(title, seg, field("Что отмечаем", name), whenField, note, save);
   });
 }
 

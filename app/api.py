@@ -905,7 +905,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             year = int(body["year"]) if body.get("year") else None
         except (ValueError, KeyError, TypeError):
             return None
-        return (name, day, month, year) if name and extras.valid_date(day, month, year) else None
+        kind = body.get("kind") if body.get("kind") in tuple(extras.KINDS) else None
+        return (name, day, month, year, kind) if name and extras.valid_date(day, month, year) else None
 
     @routes.post("/api/events")
     async def event_add(request: web.Request):
