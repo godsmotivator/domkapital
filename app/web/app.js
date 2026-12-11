@@ -180,7 +180,7 @@ function closePick() { document.querySelectorAll(".pick-bg").forEach(x => x.remo
 /* Russian words people type for coins whose names are English */
 const SEARCH_WORDS = {BTC: "биткоин биткойн", ETH: "эфир эфириум", USDT: "тезер юсдт", USDC: "юсдс", TON: "тон тонкоин",
   SOL: "солана сол", BNB: "бнб бинанс", XRP: "рипл", LTC: "лайткоин", DOGE: "доге догикоин", USD: "бакс",
-  UZS: "сум сумы узбек", KZT: "тенге казах", GEL: "лари грузия", RUB: "рубль россия"};
+  UZS: "сум сумы узбек", CNY: "юань китай", KZT: "тенге казах", GEL: "лари грузия", RUB: "рубль россия"};
 /* money and crypto on separate tabs; the search looks through both, so long lists need no scrolling */
 function openCurList(list, chosen, onPick) {
   closePick();
@@ -915,7 +915,7 @@ let qTimer;
 $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
 
 /* ---------- rates ---------- */
-const QUOTES = ["USD", "GEL", "EUR", "RUB", "GBP", "TRY", "UAH", "KZT", "AMD", "AZN", "UZS"];
+const QUOTES = ["USD", "GEL", "EUR", "CNY", "UZS", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "GBP"];
 const price = n => Number(n).toLocaleString("ru-RU", Math.abs(n) < 1 ? {maximumSignificantDigits: 4} : {maximumFractionDigits: 2});
 /* the chosen quote currency: how many lari one unit costs and how to print it */
 function quote(board, code) {
@@ -1101,7 +1101,7 @@ function openViewPicker() {
     sh.append(el("h3", "", "Основная валюта"));
     sh.append(el("div", "hint", "В ней показываются все суммы, и числа без названия валюты считаются в ней — здесь и в чате. Прежние записи не меняются: они пересчитываются по сегодняшнему курсу."));
     const all = await ensureCurrencies();
-    const list = ["GEL", "USD", "EUR", "GBP", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "UZS"].map(code => all.find(c => c.code === code)).filter(Boolean);
+    const list = ["GEL", "USD", "EUR", "CNY", "UZS", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "GBP"].map(code => all.find(c => c.code === code)).filter(Boolean);
     const box = el("div", "curlist");
     for (const c of list) {
       const b = el("button", "curopt" + (c.code === S.view.code ? " on" : "")); b.type = "button";

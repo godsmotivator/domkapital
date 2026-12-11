@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 LARI = re.compile(r"лари|(?<![а-яё])лар(?![а-яё])|₾|\bgel\b", re.IGNORECASE)
 # offered as main: money people live on, not coins
-CHOICES = ("GEL", "USD", "EUR", "GBP", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "UZS")
+CHOICES = ("GEL", "USD", "EUR", "CNY", "UZS", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "GBP")
 
 
 @dataclass(frozen=True)

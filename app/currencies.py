@@ -3,19 +3,19 @@ from __future__ import annotations
 
 import re
 
-SYMBOLS = {"GEL": "₾", "USD": "$", "EUR": "€", "GBP": "£", "RUB": "₽", "TRY": "₺", "UAH": "₴",
-           "KZT": "₸", "AMD": "֏", "AZN": "₼", "UZS": "сўм",
+SYMBOLS = {"GEL": "₾", "USD": "$", "EUR": "€", "CNY": "¥", "UZS": "сўм", "RUB": "₽", "TRY": "₺", "UAH": "₴",
+           "KZT": "₸", "AMD": "֏", "AZN": "₼", "GBP": "£",
            "BTC": "₿", "ETH": "Ξ", "USDT": "USDT", "USDC": "USDC", "TON": "TON", "SOL": "SOL", "BNB": "BNB",
            "XRP": "XRP", "LTC": "Ł", "DOGE": "DOGE"}
 CRYPTO = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether", "USDC": "usd-coin", "TON": "the-open-network",
           "SOL": "solana", "BNB": "binancecoin", "XRP": "ripple", "LTC": "litecoin", "DOGE": "dogecoin"}
-NAMES = {"GEL": "Грузинский лари", "USD": "Доллар США", "EUR": "Евро", "GBP": "Фунт стерлингов",
+NAMES = {"GEL": "Грузинский лари", "USD": "Доллар США", "EUR": "Евро", "GBP": "Фунт стерлингов", "CNY": "Китайский юань",
          "RUB": "Российский рубль", "TRY": "Турецкая лира", "UAH": "Украинская гривна", "KZT": "Казахстанский тенге",
          "AMD": "Армянский драм", "AZN": "Азербайджанский манат", "UZS": "Узбекский сум", "BTC": "Bitcoin", "ETH": "Ethereum",
          "USDT": "Tether", "USDC": "USD Coin", "TON": "Toncoin", "SOL": "Solana", "BNB": "BNB", "XRP": "XRP",
          "LTC": "Litecoin", "DOGE": "Dogecoin"}
 SYMBOL_TO_CODE = {v: k for k, v in SYMBOLS.items()}
-BASE_BY_SYMBOL = {"₾": "GEL", "$": "USD", "€": "EUR", "₽": "RUB", "£": "GBP"}
+BASE_BY_SYMBOL = {"₾": "GEL", "$": "USD", "€": "EUR", "₽": "RUB", "£": "GBP", "¥": "CNY"}
 
 # code -> (symbol, words). Words are matched only right after a number.
 _TOKENS = {
@@ -23,6 +23,7 @@ _TOKENS = {
     "USD": (r"\$", r"usd|доллар\w*|бакс\w*"),
     "EUR": ("€", r"eur|евро"),
     "GBP": ("£", r"gbp|фунт\w*"),
+    "CNY": ("¥", r"cny|rmb|юан\w*|yuan"),
     "RUB": ("₽", r"rub|руб\w*|р"),
     "TRY": ("₺", r"try|лир\w*"),
     "UAH": ("₴", r"uah|грн|гривн\w*"),
