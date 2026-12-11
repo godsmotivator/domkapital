@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS shopping_messages (
     message_id INTEGER NOT NULL,
     PRIMARY KEY (user_id, chat_id)
 );
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    code TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    price REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS members (
     user_id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL,
@@ -686,6 +694,38 @@ class Database:
     async def shop_forget_message(self, user_id: int, chat_id: int) -> None:
         await self.conn.execute("DELETE FROM shopping_messages WHERE user_id=? AND chat_id=?", (user_id, chat_id))
         await self.conn.commit()
+
+    # --- rate alerts (each one fires once and is gone)
+    _ALERT = ("id", "user_id", "code", "quote", "direction", "price")
+
+    async def add_alert(self, user_id: int, code: str, quote: str, direction: str, price: float, limit: int = 20) -> int | None:
+        if len(await self.list_alerts(user_id)) >= limit:
+            return None
+        cur = await self.conn.execute("INSERT INTO alerts(user_id, code, quote, direction, price) VALUES (?,?,?,?,?)",
+                                      (user_id, code, quote, direction, price))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def list_alerts(self, user_id: int) -> list[dict]:
+        cur = await self.conn.execute(f"SELECT {', '.join(self._ALERT)} FROM alerts WHERE user_id=? ORDER BY id", (user_id,))
+        return [dict(zip(self._ALERT, r)) for r in await cur.fetchall()]
+
+    async def all_alerts(self) -> list[dict]:
+        cur = await self.conn.execute(f"SELECT {', '.join(self._ALERT)} FROM alerts ORDER BY id")
+        return [dict(zip(self._ALERT, r)) for r in await cur.fetchall()]
+
+    async def delete_alert(self, user_id: int, alert_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM alerts WHERE id=? AND user_id=?", (alert_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def entries(self, user_id: int, since: str, until: str) -> list[dict]:
+        """Every record of a period, for answering questions."""
+        cur = await self.conn.execute(
+            "SELECT amount, description, category, kind, created_at FROM expenses "
+            "WHERE user_id=? AND created_at>=? AND created_at<? ORDER BY created_at, id", (user_id, since, until))
+        names = ("amount", "description", "category", "kind", "created_at")
+        return [dict(zip(names, r)) for r in await cur.fetchall()]
 
     # --- piggy bank goal and one-time notices
     async def get_goal(self, user_id: int) -> dict | None:

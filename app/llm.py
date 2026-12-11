@@ -79,6 +79,29 @@ class LLMClient:
         except (KeyError, IndexError, ValueError) as e:
             raise LLMError("LLM returned unparsable answer") from e
 
+    async def parse_question(self, text: str, extra: list[str] | None = None) -> dict:
+        """Turn a question about one's own money into a query; only the question and category names are sent."""
+        system = (
+            'Ты превращаешь вопрос о личных финансах в запрос. Верни ТОЛЬКО JSON {"intent":..,"kind":..,"period":..,'
+            '"month":..,"category":..,"words":[..]}. intent: total (сколько), last (когда последний раз), '
+            "biggest (самые крупные), breakdown (на что, куда ушло), save (как сэкономить), savings (копилка), "
+            "balance (сколько денег сейчас). kind: expense или income. period: today, yesterday, week, last_week, month, "
+            "last_month, year, all (по умолчанию month, для last — all). month: номер месяца 1-12, только если назван, "
+            "иначе null. category: одна из [" + ", ".join([*ALL_CATEGORIES, *(extra or [])]) + "] только если вопрос о всей "
+            "категории, иначе null. words: если спрашивают о конкретной вещи (такси, кофе, интернет), основы этих слов без "
+            "окончаний, иначе []."
+        )
+        payload = {"model": self._model, "temperature": 0, "response_format": {"type": "json_object"},
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(f"{self._base}/chat/completions", json=payload, headers=self._headers)
+        if r.status_code != 200:
+            raise LLMError(f"LLM HTTP {r.status_code}")
+        try:
+            return json.loads(r.json()["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, ValueError) as e:
+            raise LLMError("LLM returned unparsable answer") from e
+
     async def transcribe(self, audio: bytes, filename: str = "voice.ogg") -> str:
         async with httpx.AsyncClient(timeout=120) as client:
             r = await client.post(

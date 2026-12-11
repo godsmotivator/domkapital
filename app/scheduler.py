@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
-from . import debts
+from . import alerts, debts
 from .access import Access
 from .bills import due_reminders
 from .offsite import owner_copy
@@ -62,6 +62,9 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
             text="✅ Отдал" if mine else "✅ Вернули", callback_data=f"dpay:{d['id']}:{d['remaining']}")]])
         if await _send(bot, access, user_id, text, reply_markup=kb):
             await db.mark_debt_reminded(d["id"], day)
+    for user_id, alert_id, text in await alerts.due(db, rates):
+        if await _send(bot, access, user_id, text):
+            await db.delete_alert(user_id, alert_id)
     await offsite_backups(bot, db, settings, moment)
     for user_id, key in await due_evenings(db, settings, moment):
         kb = InlineKeyboardMarkup(inline_keyboard=[[

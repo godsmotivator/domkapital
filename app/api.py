@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from . import bills, debts, shopchat, shopping
+from . import alerts, bills, debts, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
@@ -806,6 +806,42 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if removed and amount:   # only the request that really took the items off writes the expense
             await db.add(uid, amount, ("покупки: " + ", ".join(names))[:100], "Продукты")
         return web.json_response({"removed": removed, "recorded": bool(removed and amount)})
+
+    # ---- rate alerts ----------------------------------------------------------
+    @routes.get("/api/alerts")
+    async def alert_list(request: web.Request):
+        rows = await db.list_alerts(request["uid"])
+        found = await alerts.prices(rates) if rows else {}
+        return web.json_response({"alerts": [
+            {"id": r["id"], "code": r["code"], "quote": r["quote"], "direction": r["direction"], "price": r["price"],
+             "now": alerts.price_in(found, r["code"], r["quote"])} for r in rows]})
+
+    @routes.post("/api/alerts")
+    async def alert_add(request: web.Request):
+        try:
+            body = await request.json()
+            code, quote = str(body["code"]).upper(), str(body["quote"]).upper()
+            price = float(body["price"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if code not in SYMBOLS or quote not in SYMBOLS or code == quote or not (0 < price < 1e15):
+            return web.json_response({"error": "bad_request"}, status=400)
+        now = alerts.price_in(await alerts.prices(rates), code, quote)
+        if now is None:
+            return web.json_response({"error": "no_rate"}, status=422)
+        if price == now:
+            return web.json_response({"error": "same_price"}, status=409)
+        direction = "above" if price > now else "below"  # the side the price has to come from
+        alert_id = await db.add_alert(request["uid"], code, quote, direction, price, alerts.MAX_ALERTS)
+        if alert_id is None:
+            return web.json_response({"error": "too_many"}, status=409)
+        return web.json_response({"id": alert_id, "direction": direction})
+
+    @routes.delete("/api/alerts/{aid}")
+    async def alert_remove(request: web.Request):
+        aid = as_id(request.match_info["aid"])
+        ok = aid is not None and await db.delete_alert(request["uid"], aid)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     @routes.get("/api/recurring")
     async def recurring_list(request: web.Request):

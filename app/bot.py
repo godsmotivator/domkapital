@@ -15,7 +15,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, 
                            MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
-from . import bills, debts, shopchat, shopping
+from . import alerts, ask, bills, debts, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
 from .api import make_app
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
@@ -72,6 +72,8 @@ HELP = (
     "/week — итог недели, /digest off — не присылать его по воскресеньям\n"
     "/tags — траты по тегам (пример: «такси 12 #отпуск (из аэропорта)»)\n"
     "/balance — сверить баланс (пример: «на руках 11» или «наличные 40, карта 25»)\n"
+    "/signals — сигналы по курсу (пример: «напиши, когда SOL будет выше 200»)\n"
+    "Можно просто спросить: «сколько ушло на такси в этом месяце?», «на чём сэкономить?»\n"
     "/list — список покупок (пример: «купить молоко, хлеб»; список без цен, в столбик или через запятую, добавится сам)\n"
     "/debts — долги (пример: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200»)\n"
     "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
@@ -227,6 +229,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
+        alert = alerts.parse(normalize_numbers(text), "GEL")
+        if alert:
+            await add_alert(msg, *alert)
+            return
+        if ask.is_question(text) and shopping.parse(text) != []:
+            await reply_question(msg, text)
+            return
         wanted = shopping.parse(text)
         if wanted is not None:
             await show_list(msg, wanted)
@@ -302,6 +311,63 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         await cb.answer("Отметил" if ok else "Этого уже нет в списке")
         await follow(cb.bot, acc(), cb.message.chat.id, cb.message.message_id)
         await shopchat.sync(db, cb.bot, acc())
+
+    async def reply_question(msg: Message, text: str) -> None:
+        uid = acc()
+        custom = [c["name"] for c in await db.categories(uid)]
+        spec = None
+        if llm and llm_allowed(uid):
+            try:
+                spec = ask.clean_spec(await llm.parse_question(text[:300], custom), custom)
+            except Exception as e:  # LLMError, network errors: the local reading will do
+                log.warning("question parse failed: %s", e)
+        spec = spec or ask.local_spec(text, custom)
+        if spec["intent"] == "balance":
+            await msg.answer(f"💰 На счету: {money(await db.balance(uid))}")
+            return
+        tz = await user_tz(db, settings.timezone, uid)
+        since, until, title, before = ask.span(spec, datetime.now(timezone.utc), tz)
+        rows = await db.entries(uid, since, until)
+        earlier = await db.entries(uid, *before) if before else []
+        await msg.answer(ask.answer(spec, rows, earlier, title, money, tz))
+
+    async def add_alert(msg: Message, code: str, direction: str, price: float, quote: str) -> None:
+        uid = acc()
+        now = alerts.price_in(await alerts.prices(rates), code, quote)
+        sym = SYMBOLS.get(quote, quote)
+        if now is None:
+            await msg.answer(f"Не получилось узнать курс {code}. Попробуйте чуть позже.")
+            return
+        if alerts.reached(direction, now, price):
+            await msg.answer(f"Сейчас {code} уже {alerts.number(now)} {sym}, это условие выполняется. Назовите другую цену.")
+            return
+        alert_id = await db.add_alert(uid, code, quote, direction, price, alerts.MAX_ALERTS)
+        if alert_id is None:
+            await msg.answer(f"Сигналов уже {alerts.MAX_ALERTS}. Уберите лишние: /signals")
+            return
+        await msg.answer(f"🔔 Напишу, когда {alerts.label(code, quote, direction, price)}. Сейчас {alerts.number(now)} {sym}.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                             InlineKeyboardButton(text="↩️ Отменить", callback_data=f"alrm:{alert_id}")]]))
+
+    @router.message(Command("signals"))
+    async def signals_cmd(msg: Message) -> None:
+        rows = await db.list_alerts(acc())
+        if not rows:
+            await msg.answer("Сигналов по курсу нет. Напишите, например: «напиши, когда SOL будет выше 200».")
+            return
+        buttons = [[InlineKeyboardButton(text="✕ " + alerts.label(a["code"], a["quote"], a["direction"], a["price"]),
+                                         callback_data=f"alrm:{a['id']}")] for a in rows]
+        await msg.answer("🔔 Жду курс. Нажмите, чтобы убрать:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+    @router.callback_query(F.data.startswith("alrm:"))
+    async def alert_cb(cb: CallbackQuery) -> None:
+        raw = cb.data.split(":", 1)[1]
+        ok = raw.isdigit() and await db.delete_alert(acc(), int(raw))
+        await cb.answer("Сигнал убран" if ok else "Этого сигнала уже нет")
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
 
     async def reconcile(msg: Message, actual: float) -> None:
         uid = acc()

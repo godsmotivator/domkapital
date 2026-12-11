@@ -960,7 +960,8 @@ async function loadRates(quiet) {
       b.onclick = () => { S.rateTab = k; refresh(); };
       seg.append(b);
     }
-    root.append(calcCard(board), seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
+    const bell = el("button", "btn ghost bell", "🔔 Сигналы по курсу"); bell.onclick = () => openAlerts(board);
+    root.append(calcCard(board), bell, seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
     const card = el("div", "card flush");
     for (const r of board.rates.filter(r => r.crypto === (tab === "crypto") && r.code !== q.code)) {
       const row = el("div", "rec"), main = el("div", "main"), right = el("div", "a");
@@ -972,10 +973,62 @@ async function loadRates(quiet) {
         ch.style.fontSize = "12px"; right.append(ch);
       }
       row.append(el("div", "ico", r.crypto ? "🪙" : r.symbol), main, right); card.append(row);
+      row.onclick = () => openAlerts(board, r.code);   // tap a currency to be told about its price
     }
     if (!card.children.length) card.append(el("div", "empty", "Курсы сейчас недоступны, попробуйте чуть позже."));
     root.append(card, el("div", "hint", tab === "crypto" ? "Курсы CoinGecko, обновляются раз в 10 минут." : "Официальный курс Нацбанка Грузии; в других валютах пересчитан через лари."));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
+
+/* ---------- rate alerts ---------- */
+function openAlerts(board, preset) {
+  const value = code => code === "GEL" ? 1 : (board.rates.find(r => r.code === code) || {}).value;
+  const sign = code => code === "GEL" ? S.cur : (board.rates.find(r => r.code === code) || {}).symbol || code;
+  openSheet(sh => {
+    const code = el("select"), quoteSel = el("select");
+    for (const r of board.rates.filter(r => r.code !== "GEL")) code.append(new Option(r.name + " (" + r.code + ")", r.code));
+    for (const [k, v] of [["GEL", S.cur + " лари"], ["USD", "$ доллар"], ["EUR", "€ евро"]]) quoteSel.append(new Option(v, k));
+    code.value = preset || (S.rateTab === "crypto" ? "BTC" : "USD");
+    const target = input("text", "", {inputMode: "decimal", placeholder: "0"});
+    const nowLine = el("div", "hint"), list = el("div", "card flush"), save = el("button", "btn", "Сообщить мне");
+    const sync = () => {
+      quoteSel.querySelector('[value="USD"]').disabled = code.value === "USD";
+      quoteSel.querySelector('[value="EUR"]').disabled = code.value === "EUR";
+      if (quoteSel.selectedOptions[0].disabled) quoteSel.value = "GEL";
+      const now = value(code.value) / value(quoteSel.value);
+      nowLine.textContent = now ? "Сейчас 1 " + code.value + " = " + price(now) + " " + sign(quoteSel.value) : "Курс сейчас недоступен";
+    };
+    const setCode = () => { quoteSel.value = (board.rates.find(r => r.code === code.value) || {}).crypto ? "USD" : "GEL"; sync(); };
+    code.onchange = setCode; quoteSel.onchange = sync; setCode();
+    const load = async () => {
+      let data; try { data = await api("/api/alerts"); } catch (e) { return toast("Не удалось загрузить"); }
+      list.replaceChildren();
+      if (!data.alerts.length) list.append(el("div", "empty", "Сигналов пока нет."));
+      for (const a of data.alerts) {
+        const row = el("div", "rec"), main = el("div", "main");
+        main.append(el("div", "d", a.code + (a.direction === "above" ? " выше " : " ниже ") + price(a.price) + " " + sign(a.quote)),
+          el("div", "m", a.now ? "сейчас " + price(a.now) + " " + sign(a.quote) : ""));
+        const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Убрать");
+        del.onclick = async () => { try { await send("DELETE", "/api/alerts/" + a.id); load(); } catch (e) { toast("Не получилось"); } };
+        main.firstChild.style.textTransform = "none";
+        row.append(el("div", "ico", "🔔"), main, del); list.append(row);
+      }
+    };
+    save.onclick = async () => {
+      if (!(num(target.value) > 0)) return toast("Введите цену");
+      try {
+        await send("POST", "/api/alerts", {code: code.value, quote: quoteSel.value, price: num(target.value)});
+        target.value = ""; haptic("success"); toast("Напишу в чат, когда курс дойдёт"); load();
+      } catch (e) {
+        toast(e.message === "too_many" ? "Слишком много сигналов, уберите лишние" : e.message === "same_price" ? "Это и есть текущий курс" : e.message === "no_rate" ? "Курс сейчас недоступен" : "Не получилось");
+      }
+    };
+    const row = el("div", "rate-row"); row.append(field("Цена", target), field("В чём", quoteSel));
+    sh.append(el("h3", "", "🔔 Сигналы по курсу"), field("За чем следить", code), nowLine, row, save,
+      el("div", "hint", "Бот проверяет курс раз в 10 минут и пишет в чат один раз, когда цена дойдёт до вашей."),
+      el("div", "label", "Жду"), list);
+    load();
+  });
 }
 
 /* ---------- display currency ---------- */
