@@ -337,3 +337,9 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .sw { width: 36px; height: 36px; border-radius: 50%; border: 2px solid rgba(128, 128, 128, .3); padding: 0; position: relative; display: flex; align-items: center; justify-content: center; font-size: 15px; background: var(--card); color: var(--text); overflow: hidden; }
 .sw.on { outline: 3px solid var(--text); outline-offset: 2px; }
 .sw input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; }
+
+/* hide-sums button right after the balance */
+.sumrow { display: flex; align-items: center; gap: 12px; }
+.sumrow .big { min-width: 0; overflow-wrap: anywhere; }
+.eye { flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--veil); color: var(--on-hero); display: flex; align-items: center; justify-content: center; padding: 0; }
+.eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

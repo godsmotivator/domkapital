@@ -15,6 +15,7 @@ const KIND_TITLE = {expense: "Расход", income: "Доход", saving: "В �
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 const S = {
+  hide: localStorage.getItem("hideSums") === "1",
   page: "overview", period: "day", back: 0, custom: [], saved: {overview: {period: "day", back: 0}, history: {period: "month", back: 0}}, sum: null, cur: "₾", cats: [], today: null,
   view: {code: localStorage.getItem("viewCur") || "GEL", symbol: "", rate: 1, source: ""},
   calc: {amount: "100", from: localStorage.getItem("calcFrom") || "USD", to: localStorage.getItem("calcTo") || "GEL"},
@@ -105,7 +106,8 @@ function el(tag, cls, text) {
   if (text != null) e.textContent = text;
   return e;
 }
-const fmt = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: Math.abs(n) < 1 ? 8 : 2});
+const plain = n => Number(n).toLocaleString("ru-RU", {maximumFractionDigits: Math.abs(n) < 1 ? 8 : 2});
+const fmt = n => S.hide ? "•••" : plain(n);   // every sum of the user's money goes through here; rates and percents use plain
 /* display currency: all sums are stored in the base currency and only *shown* converted */
 const V = n => n / S.view.rate;
 const vsym = () => S.view.code === "GEL" ? S.cur : S.view.symbol;
@@ -382,7 +384,7 @@ function recRow(r, withDate) {
   const ico = el("div", "ico", ICONS[r.category] || "🧾"); ico.style.background = color(r.category) + "26";
   const main = el("div", "main");
   const meta = el("div", "m", (withDate ? niceDate(r.date) : r.time) + " · " + r.category);
-  if (r.currency) meta.append(" · ", el("span", "fx", fmt(r.orig_amount) + " " + r.symbol + " × " + fmt(r.rate)));
+  if (r.currency) meta.append(" · ", el("span", "fx", fmt(r.orig_amount) + " " + r.symbol + " × " + plain(r.rate)));
   main.append(el("div", "d", r.description), meta);
   if (r.tags || r.note) main.append(el("div", "m tags", [r.tags.split(" ").filter(Boolean).map(t => "#" + t).join(" "), r.note].filter(Boolean).join(" · ")));
   // on the piggy page a deposit is a plus; everywhere else it is money leaving the balance
@@ -536,7 +538,7 @@ function formMode(box, presetKind) {
     amountField.firstChild.textContent = "Сумма, " + sym();
     if (!foreign) return;
     rateField.firstChild.textContent = "Курс: " + S.cur + " за 1 " + sym() + " (необязательно)";
-    try { const r = await api("/api/rate?code=" + curSel.value); rate.placeholder = fmt(r.rate) + " · " + r.source; }
+    try { const r = await api("/api/rate?code=" + curSel.value); rate.placeholder = plain(r.rate) + " · " + r.source; }
     catch (e) { rate.placeholder = "введите курс"; }
   };
   const setKind = k => {
@@ -589,7 +591,7 @@ function seriesCaption(period, key) {
 /* «how much do you really have?»: cash and card are added up */
 function openReconcile(balance) {
   openSheet(sh => {
-    sh.append(el("h3", "", "Сверить баланс"), el("div", "hint", "Напишите, сколько денег есть на самом деле. Сейчас в приложении: " + fmt(balance) + " " + S.cur));
+    sh.append(el("h3", "", "Сверить баланс"), el("div", "hint", "Напишите, сколько денег есть на самом деле. Сейчас в приложении: " + plain(balance) + " " + S.cur));
     const cash = input("text", "", {inputMode: "decimal", placeholder: "0"}), card = input("text", "", {inputMode: "decimal", placeholder: "0"});
     const row = el("div", "rate-row"); row.append(field("Наличные, " + S.cur, cash), field("На карте, " + S.cur, card));
     const out = el("div", "calcres"), spent = input("checkbox", ""), check = el("label", "checkline");
@@ -597,7 +599,7 @@ function openReconcile(balance) {
     const total = () => cash.value.trim() || card.value.trim() ? (num(cash.value) || 0) + (num(card.value) || 0) : null;
     cash.oninput = card.oninput = () => {
       const t = total(), d = t == null ? null : Math.round((t - balance) * 100) / 100;
-      out.textContent = d == null ? "" : d ? "Разница: " + (d > 0 ? "+" : "−") + fmt(Math.abs(d)) + " " + S.cur : "Всё сходится ✓";
+      out.textContent = d == null ? "" : d ? "Разница: " + (d > 0 ? "+" : "−") + plain(Math.abs(d)) + " " + S.cur : "Всё сходится ✓";
       check.hidden = !(d < 0);
     };
     const save = el("button", "btn", "Сверить");
@@ -611,12 +613,24 @@ function openReconcile(balance) {
     sh.append(row, out, check, save);
   });
 }
+function eyeButton() {
+  const b = el("button", "eye"); b.type = "button"; b.setAttribute("aria-label", S.hide ? "Показать суммы" : "Скрыть суммы");
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 24 24");
+  const add = (tag, attrs) => { const n = document.createElementNS(ns, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); svg.append(n); };
+  add("path", {d: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"}); add("circle", {cx: 12, cy: 12, r: 3});
+  if (S.hide) add("path", {d: "M4 4l16 16"});
+  b.append(svg);
+  b.onclick = () => { S.hide = !S.hide; try { localStorage.setItem("hideSums", S.hide ? "1" : "0"); } catch (e) {} haptic("tap"); refresh(); };
+  return b;
+}
 function renderOverview(s, recent) {
   const root = $("page-overview"); root.replaceChildren();
   const hero = el("div", "card hero");
   const vb = el("button", "viewcur", vsym() + " ▾"); vb.onclick = openViewPicker; hero.append(vb);
   const bal = s.balance;
-  hero.append(el("div", "muted", "Баланс"), el("div", "big" + (bal < 0 ? " neg" : ""), (bal < 0 ? "−" : "") + money(Math.abs(bal))));
+  const sumrow = el("div", "sumrow");
+  sumrow.append(el("div", "big" + (bal < 0 && !S.hide ? " neg" : ""), (bal < 0 && !S.hide ? "−" : "") + money(Math.abs(bal))), eyeButton());
+  hero.append(el("div", "muted", "Баланс"), sumrow);
   const span = s.period === "all" ? "За всё время" : s.back === 0 ? {day: "За сегодня", week: "За эту неделю", month: "За этот месяц", year: "За этот год"}[s.period] : "За " + s.label;
   hero.append(el("div", "muted spancap", span));
   const sub = el("div", "sub");
@@ -635,7 +649,7 @@ function renderOverview(s, recent) {
   const chips = el("div", "chips");
   if (s.avg_per_day) chips.append(el("span", "chip", "≈ " + money(Math.round(s.avg_per_day)) + " в день"));
   if (s.forecast) chips.append(el("span", "chip", "Прогноз на месяц: " + money(Math.round(s.forecast))));
-  if (S.view.code !== "GEL") chips.append(el("span", "chip", "1 " + S.view.symbol + " = " + fmt(S.view.rate) + " " + S.cur + " · " + S.view.source));
+  if (S.view.code !== "GEL") chips.append(el("span", "chip", "1 " + S.view.symbol + " = " + plain(S.view.rate) + " " + S.cur + " · " + S.view.source));
   if (chips.children.length) hero.append(chips);
   if (!s.back) { const check = el("button", "reconcile", "⚖️ Сверить баланс"); check.onclick = () => openReconcile(s.balance); hero.append(check); }
   root.append(hero);
@@ -864,7 +878,7 @@ async function loadRates(quiet) {
       main.append(el("div", "d", r.name), el("div", "m", lot + " " + r.code));
       right.style.textAlign = "right"; right.append(document.createTextNode(q.show(r.value * lot / q.value)));
       if (r.change != null) {
-        const ch = el("div", "m " + (r.change >= 0 ? "pos" : "neg"), (r.change >= 0 ? "▲ " : "▼ ") + fmt(Math.abs(r.change)) + "% за сутки");
+        const ch = el("div", "m " + (r.change >= 0 ? "pos" : "neg"), (r.change >= 0 ? "▲ " : "▼ ") + plain(Math.abs(r.change)) + "% за сутки");
         ch.style.fontSize = "12px"; right.append(ch);
       }
       row.append(el("div", "ico", r.crypto ? "🪙" : r.symbol), main, right); card.append(row);
