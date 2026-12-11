@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from . import bills, debts, shopping
+from . import bills, debts, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
@@ -353,6 +353,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             wanted = shopping.parse(text)
             if wanted:
                 added = await db.shop_add(uid, wanted, shopping.MAX_ITEMS)
+                await shopchat.sync(db, bot, uid)
                 return web.json_response({"added": 0, "shopping": len(added)})
             text, tags, note = extract_meta(text)
             repeat = parse_command(text)
@@ -766,7 +767,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.json_response({"error": "bad_request"}, status=400)
         if not names:
             return web.json_response({"error": "bad_request"}, status=400)
-        return web.json_response({"added": await db.shop_add(request["uid"], names, shopping.MAX_ITEMS)})
+        added = await db.shop_add(request["uid"], names, shopping.MAX_ITEMS)
+        await shopchat.sync(db, bot, request["uid"])
+        return web.json_response({"added": added})
 
     @routes.patch("/api/shopping/{sid}")
     async def shop_patch(request: web.Request):
@@ -776,12 +779,14 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         except (ValueError, KeyError, TypeError):
             return web.json_response({"error": "bad_request"}, status=400)
         ok = sid is not None and await db.shop_mark(request["uid"], sid, done)
+        await shopchat.sync(db, bot, request["uid"])
         return web.json_response({"ok": bool(ok)}, status=200 if ok else 404)
 
     @routes.delete("/api/shopping/{sid}")
     async def shop_remove(request: web.Request):
         sid = as_id(request.match_info["sid"])
         ok = sid is not None and await db.shop_delete(request["uid"], sid)
+        await shopchat.sync(db, bot, request["uid"])
         return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     @routes.post("/api/shopping/bought")
@@ -797,6 +802,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         uid = request["uid"]
         names = [i["name"] for i in await db.shop_list(uid) if i["done"]]
         removed = await db.shop_clear_done(uid)
+        await shopchat.sync(db, bot, uid)
         if removed and amount:   # only the request that really took the items off writes the expense
             await db.add(uid, amount, ("покупки: " + ", ".join(names))[:100], "Продукты")
         return web.json_response({"removed": removed, "recorded": bool(removed and amount)})

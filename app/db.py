@@ -114,6 +114,12 @@ CREATE TABLE IF NOT EXISTS shopping (
     name TEXT NOT NULL,
     done INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS shopping_messages (
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, chat_id)
+);
 CREATE TABLE IF NOT EXISTS members (
     user_id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL,
@@ -662,6 +668,24 @@ class Database:
         cur = await self.conn.execute("DELETE FROM shopping WHERE user_id=? AND done=1", (user_id,))
         await self.conn.commit()
         return cur.rowcount
+
+    async def shop_remember_message(self, user_id: int, chat_id: int, message_id: int) -> int | None:
+        """The list message to keep up to date in this chat; returns the one it replaces."""
+        cur = await self.conn.execute("SELECT message_id FROM shopping_messages WHERE user_id=? AND chat_id=?",
+                                      (user_id, chat_id))
+        old = await cur.fetchone()
+        await self.conn.execute("INSERT OR REPLACE INTO shopping_messages(user_id, chat_id, message_id) VALUES (?,?,?)",
+                                (user_id, chat_id, message_id))
+        await self.conn.commit()
+        return old[0] if old and old[0] != message_id else None
+
+    async def shop_messages(self, user_id: int) -> list[tuple[int, int]]:
+        cur = await self.conn.execute("SELECT chat_id, message_id FROM shopping_messages WHERE user_id=?", (user_id,))
+        return [(c, m) for c, m in await cur.fetchall()]
+
+    async def shop_forget_message(self, user_id: int, chat_id: int) -> None:
+        await self.conn.execute("DELETE FROM shopping_messages WHERE user_id=? AND chat_id=?", (user_id, chat_id))
+        await self.conn.commit()
 
     # --- piggy bank goal and one-time notices
     async def get_goal(self, user_id: int) -> dict | None:

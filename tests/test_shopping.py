@@ -1,6 +1,7 @@
 import pytest
+from aiogram.methods import EditMessageText
 
-from app import shopping
+from app import shopchat, shopping
 from app.db import Database
 from tests.test_access import OWNER, w  # noqa: F401  (fixture)
 from tests.test_api import H, client  # noqa: F401  (fixture)
@@ -43,7 +44,9 @@ async def test_list_in_chat(w):  # noqa: F811
     assert "Добавил в список: молоко, хлеб" in reply.text
     buttons = reply.reply_markup.inline_keyboard
     assert [row[0].text for row in buttons] == ["✓ молоко", "✓ хлеб"]
-    await w.press(OWNER, buttons[0][0].callback_data)
+    calls = await w.press(OWNER, buttons[0][0].callback_data)
+    edit = next(c for c in calls if isinstance(c, EditMessageText))
+    assert [row[0].text for row in edit.reply_markup.inline_keyboard] == ["✓ хлеб"]
     again = (await w.say(OWNER, "список"))[0]
     assert [row[0].text for row in again.reply_markup.inline_keyboard] == ["✓ хлеб"]
 
@@ -114,3 +117,27 @@ async def test_list_typed_into_the_app_form(client):  # noqa: F811
     c, db = client
     r = await (await c.post("/api/records", json={"text": "молоко, хлеб и яйца"}, headers=H())).json()
     assert r == {"added": 0, "shopping": 3}
+
+
+class Chat:
+    def __init__(self):
+        self.edits = []
+
+    async def edit_message_text(self, **kwargs):
+        self.edits.append(kwargs)
+
+
+async def test_changes_made_in_the_app_redraw_the_chat_message():
+    db = Database(":memory:")
+    await db.connect()
+    await db.shop_add(1, ["молоко", "хлеб"])
+    assert await db.shop_remember_message(1, 100, 7) is None
+    assert await db.shop_remember_message(1, 100, 9) == 7
+    milk = (await db.shop_list(1))[0]
+    await db.shop_mark(1, milk["id"], True)
+    chat = Chat()
+    await shopchat.sync(db, chat, 1)
+    assert [(e["chat_id"], e["message_id"]) for e in chat.edits] == [(100, 9)]
+    assert [r[0].text for r in chat.edits[0]["reply_markup"].inline_keyboard] == ["✓ хлеб"]
+    await shopchat.sync(db, chat, 2)
+    assert len(chat.edits) == 1
