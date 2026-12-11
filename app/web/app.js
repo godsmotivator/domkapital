@@ -784,6 +784,7 @@ function renderOverview(s, recent) {
   const sumrow = el("div", "sumrow");
   sumrow.append(el("div", "big" + (bal < 0 && !S.hide ? " neg" : ""), (bal < 0 && !S.hide ? "−" : "") + money(Math.abs(bal))), eyeButton());
   hero.append(el("div", "muted", "Баланс"), sumrow);
+  if (bal < 0 && !S.hide) hero.append(el("span", "minus-badge", "В минусе"));
   const span = s.period === "all" ? "За всё время" : s.back === 0 ? {day: "За сегодня", week: "За эту неделю", month: "За этот месяц", year: "За этот год"}[s.period] : "За " + s.label;
   hero.append(el("div", "muted spancap", span));
   const sub = el("div", "sub");
