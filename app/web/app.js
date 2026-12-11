@@ -486,6 +486,30 @@ function openEdit(r) {
 const VOICE_SECONDS = 60;
 const VOICE_ERRORS = {silence: "Ничего не расслышал", too_long: "Слишком длинная запись", too_many_requests: "Слишком часто, подождите немного",
   unavailable: "Голос не настроен на сервере"};
+/* Telegram asks about the microphone every time it is taken anew, so one is kept while the app is in use:
+   muted between recordings, let go after five quiet minutes or when the app is hidden */
+const MIC_IDLE = 5 * 60000;
+let micStream = null, micTimer = 0, micBusy = false;
+async function takeMic() {
+  clearTimeout(micTimer);
+  if (!micStream || micStream.getTracks().some(t => t.readyState !== "live"))
+    micStream = await navigator.mediaDevices.getUserMedia({audio: true});
+  micStream.getTracks().forEach(t => t.enabled = true);
+  micBusy = true;
+  return micStream;
+}
+function restMic() {
+  micBusy = false; clearTimeout(micTimer);
+  if (!micStream) return;
+  micStream.getTracks().forEach(t => t.enabled = false);
+  micTimer = setTimeout(dropMic, MIC_IDLE);
+}
+function dropMic() {
+  clearTimeout(micTimer);
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = null; micBusy = false;
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && !micBusy) dropMic(); });
 function openVoice() {
   openSheet(sh => {
     const title = el("h3", "", "Говорите"), big = el("button", "mic"), info = el("div", "hint center"), out = el("div");
@@ -500,15 +524,14 @@ function openVoice() {
     async function start() {
       out.replaceChildren(); big.disabled = true;
       let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+      try { stream = await takeMic(); }
       catch (e) { return idle("Нет доступа к микрофону", "Разрешите микрофон для Telegram в настройках телефона или напишите текстом."); }
-      const release = () => stream.getTracks().forEach(t => t.stop());
-      if (gone) return release();
+      if (gone) return restMic();
       const parts = [];
       try { rec = new MediaRecorder(stream, {audioBitsPerSecond: 32000}); }
-      catch (e) { release(); return idle("Запись не поддерживается", "Этот телефон не даёт записывать звук здесь. Напишите текстом."); }
+      catch (e) { dropMic(); return idle("Запись не поддерживается", "Этот телефон не даёт записывать звук здесь. Напишите текстом."); }
       rec.ondataavailable = e => parts.push(e.data);
-      rec.onstop = () => { release(); if (!gone) upload(new Blob(parts, {type: (rec.mimeType || "audio/webm").split(";")[0]})); };
+      rec.onstop = () => { restMic(); if (!gone) upload(new Blob(parts, {type: (rec.mimeType || "audio/webm").split(";")[0]})); };
       rec.start(); timer = setTimeout(stop, VOICE_SECONDS * 1000); haptic("tap");
       title.textContent = "Слушаю…"; info.textContent = "Нажмите ещё раз, когда закончите";
       big.textContent = "■"; big.className = "mic on"; big.disabled = false; big.onclick = stop;
