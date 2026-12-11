@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from .currencies import extract_currency
+from .maincur import CHOICES, view as main_view
 from .parser import Expense, to_float_safe
 from .periods import MONTHS_GEN
 from .tz import user_tz
@@ -23,8 +24,24 @@ _EVENT = re.compile(r"^(?P<what>день рождения|др|праздник|
 _LARI = re.compile(r"лари|₾|\bgel\b", re.IGNORECASE)
 
 
+_MAIN = re.compile(r"^(?:(?:сделай|поставь|смени)\s+)?(?:основн|главн)\w+\s+валют\w+(?:\s+(?:на|это))?[\s:—-]+(?P<c>[^\d]{1,20})$",
+                   re.IGNORECASE)
+
+
+def parse_main(text: str) -> str | None:
+    """«основная валюта доллар», «сделай основной валютой евро» -> USD, EUR."""
+    m = _MAIN.match(text.strip().rstrip(".!"))
+    if not m:
+        return None
+    rest, code, _, ok = extract_currency("1 " + m["c"].strip())
+    return code if ok and code in CHOICES and rest.strip() == "1" else None
+
+
 def parse(text: str) -> tuple | None:
     """What one of these three features was asked to do, or None for any other message."""
+    chosen = parse_main(text)
+    if chosen:
+        return "main", chosen
     text = " ".join(text.split())
     if m := _NEW_ENVELOPE.match(text):
         return "envelope_new", m["name"].strip()[:30], to_float_safe(m["n"]) if m["n"] else 0.0
@@ -167,7 +184,7 @@ def when_text(days: int) -> str:
     return "сегодня" if days == 0 else "завтра" if days == 1 else f"через {days} дн."
 
 
-async def due_events(db, settings, now: datetime) -> list[tuple[int, str, str]]:
+async def due_events(db, settings, now: datetime, rates=None) -> list[tuple[int, str, str]]:
     """(account, notice key, message): a week ahead and on the day itself, from 10 in the morning."""
     out = []
     for user_id in await db.event_owners():
@@ -186,6 +203,7 @@ async def due_events(db, settings, now: datetime) -> list[tuple[int, str, str]]:
                 text += f" {verb} {e['turns']}."
             usual = await db.average_expense(user_id, "Подарки")
             if usual and e["days_left"] and e["kind"] != "date":
-                text += f"\nНа подарки у вас в среднем уходит {usual:,.0f} {settings.currency}.".replace(",", " ")
+                v = await main_view(db, rates, user_id, settings.currency)
+                text += f"\nНа подарки у вас в среднем уходит {v.text(round(usual * 1.0, 0))}."
             out.append((user_id, key, text))
     return out

@@ -26,7 +26,7 @@ def test_memo_examples_are_understood():
     assert all(debts.parse_debt(normalize_numbers(t), today) for t in loans[:2])
     plan, repeat = examples("Оплаты и повторы")
     assert bills.parse_bill(plan, today) and parse_command(repeat)
-    assert all(extras.parse(t) for t in examples("Конверты") + examples("Поездка") + examples("Даты"))
+    assert all(extras.parse(t) for t in examples("Основная валюта") + examples("Конверты") + examples("Поездка") + examples("Даты"))
     for text in examples("Траты и доходы") + examples("Копилка"):
         assert extras.parse(text) is None, text
         assert not alerts.parse(text) and shopping.parse(text) is None and not ask.is_question(text), text

@@ -52,19 +52,6 @@ input, select { font: inherit; color: var(--text); }
 .chip { background: var(--bg); border-radius: 20px; padding: 5px 11px; font-size: 13px; }
 
 /* donut */
-.donut-row { display: flex; align-items: center; gap: 14px; }
-.donut { width: 130px; height: 130px; flex: none; position: relative; }
-.donut svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.donut .ring { fill: none; stroke-width: 6; }
-.donut .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
-.donut .center b { font-size: 15px; }
-.donut .center span { font-size: 11px; color: var(--hint); }
-.legend { flex: 1; min-width: 0; }
-.leg { display: flex; align-items: center; gap: 8px; padding: 6px 0; width: 100%; border: 0; background: none; text-align: left; }
-.leg + .leg { border-top: 1px solid var(--line); }
-.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
-.leg .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
-.leg .v { font-size: 13px; color: var(--hint); white-space: nowrap; }
 
 /* bars */
 .bars { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
@@ -273,7 +260,7 @@ button:active:not(:disabled) { transform: scale(.96); filter: brightness(1.1); }
 .hero:not(.piggy-hero)::before { content: ""; position: absolute; width: 220px; height: 220px; right: -70px; top: -90px; border-radius: 50%; background: rgba(255, 255, 255, .13); pointer-events: none; }
 .hero:not(.piggy-hero)::after { content: ""; position: absolute; width: 140px; height: 140px; right: 40px; bottom: -90px; border-radius: 50%; background: rgba(255, 255, 255, .09); pointer-events: none; }
 .hero:not(.piggy-hero) > * { position: relative; z-index: 1; }
-.hero:not(.piggy-hero) > .viewcur { position: absolute; top: 14px; right: 14px; }
+.hero:not(.piggy-hero) > .viewcur { position: absolute; top: 14px; right: 14px; z-index: 2; }
 .hero:not(.piggy-hero) .muted, .hero:not(.piggy-hero) .delta { color: var(--on-hero) !important; opacity: .86; }
 .hero:not(.piggy-hero) .big { font-size: 40px; font-weight: 800; color: var(--on-hero) !important; font-variant-numeric: tabular-nums; }
 .minus-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 2px 9px 2px 7px; border-radius: 20px; background: #fff; color: #d92d3a; font-size: 11px; font-weight: 700; vertical-align: 1px; }
@@ -388,3 +375,35 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .evtabs b { font-size: 12px; opacity: .65; }
 .evtabs button.on { background: var(--brand); color: var(--on-brand); }
 #page-bills .tagchips .chip { background: var(--card); padding: 8px 13px; }
+
+/* category list */
+.leg { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 0; border: 0; background: none; color: var(--text); text-align: left; }
+.leg + .leg { border-top: 1px solid var(--line); }
+.leg .ico { flex: none; width: 38px; height: 38px; border-radius: 13px; font-size: 19px; display: flex; align-items: center; justify-content: center; }
+.leg .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.leg .line { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.leg .n { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.leg .v { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.leg .track { display: block; height: 6px; border-radius: 3px; background: rgba(128, 128, 128, .18); overflow: hidden; }
+.leg .track i { display: block; height: 100%; border-radius: 3px; }
+.leg .p { flex: none; width: 36px; text-align: right; font-size: 12px; color: var(--hint); }
+
+/* main currency list */
+.curlist { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.curopt { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px; padding: 11px 14px; text-align: left; font-size: 15px; }
+.curopt .sym { width: 34px; font-weight: 800; font-size: 17px; }
+.curopt .nm { flex: 1; }
+.curopt .tick { color: var(--pick); font-weight: 800; }
+.curopt.on { border-color: var(--pick); background: var(--pick-soft); }
+
+/* a calmer, higher-contrast balance card: shade under the white text, solid tiles for the two figures */
+.hero:not(.piggy-hero) { background: linear-gradient(rgba(10, 8, 40, .18), rgba(10, 8, 40, .18)), var(--hero); }
+.hero:not(.piggy-hero) .muted, .hero:not(.piggy-hero) .delta { opacity: .96; }
+.hero:not(.piggy-hero) .spancap { font-size: 13px; font-weight: 700; margin-top: 14px; }
+.hero:not(.piggy-hero) .sub { margin-top: 6px; }
+.hero:not(.piggy-hero) .sub span { background: #fff; color: #5c5c66; font-size: 13px; font-weight: 600; box-shadow: 0 4px 12px rgba(20, 10, 60, .16); }
+.hero:not(.piggy-hero) .sub b { font-size: 20px; font-weight: 800; color: #d3303c !important; }
+.hero:not(.piggy-hero) .sub b.pos { color: #12864a !important; }
+.hero:not(.piggy-hero) .sub span::before { margin-right: 5px; font-weight: 800; }
+.hero:not(.piggy-hero) .sub span:first-child::before { content: "↓"; color: #d3303c; }
+.hero:not(.piggy-hero) .sub span:last-child::before { content: "↑"; color: #12864a; }

@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from .maincur import view as main_view
 from . import alerts, debts
 from .access import Access
 from .bills import due_reminders
@@ -43,19 +44,21 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
             InlineKeyboardButton(text="↩️ Отменить", callback_data=f"del:{item['record_id']}")]])
         sign = "+" if item["kind"] == "income" else ""
         await _send(
-                bot, access, item["user_id"], f"🔁 По расписанию: {item['description']} — {sign}{item['amount']:g} "
-                f"{settings.currency}\nСледующий раз {item['next']:%d.%m}. Список: /repeat", reply_markup=kb)
+                bot, access, item["user_id"], f"🔁 По расписанию: {item['description']} — {sign}"
+                f"{(await main_view(db, rates, item['user_id'], settings.currency)).text(item['amount'])}\nСледующий раз {item['next']:%d.%m}. Список: /repeat", reply_markup=kb)
     for user_id, day, b in await due_reminders(db, rates, settings.timezone, now):
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ Оплатил", callback_data=f"bpay:{b['id']}:{b['due_date']}")]])
-        total = f"{b['base_amount']:g} {settings.currency}" if b["base_amount"] is not None else f"{b['amount']:g} {b['currency']}"
+        total = ((await main_view(db, rates, user_id, settings.currency)).text(b["base_amount"])
+                 if b["base_amount"] is not None and not b["currency"] else f"{b['amount']:g} {b['currency'] or settings.currency}")
         if await _send(bot, access, user_id, f"⏰ Пора оплатить: {b['name']} — {total} ({b['when']}, "
                                             f"{b['due_date'][8:10]}.{b['due_date'][5:7]})", reply_markup=kb):
             await db.mark_reminded(b["id"], day)
     moment = now or datetime.now(timezone.utc)
     for user_id, day, d in await debts.due_reminders(db, settings.timezone, moment):
         mine = d["direction"] == "me"
-        total = f"{_n(d['remaining'])} {d['currency'] or settings.currency}"
+        total = (f"{_n(d['remaining'])} {d['currency']}" if d["currency"]
+                 else (await main_view(db, rates, user_id, settings.currency)).text(d["remaining"]))
         late = "сегодня" if d["due_date"] == day else f"срок был {date.fromisoformat(d['due_date']):%d.%m}"
         text = (f"🤝 Пора вернуть долг: {d['person']}, {total} ({late})" if mine
                 else f"🤝 Должны вернуть вам: {d['person']}, {total} ({late})")
@@ -66,7 +69,7 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
     for user_id, alert_id, text in await alerts.due(db, rates):
         if await _send(bot, access, user_id, text):
             await db.delete_alert(user_id, alert_id)
-    for user_id, key, text in await due_events(db, settings, moment):
+    for user_id, key, text in await due_events(db, settings, moment, rates):
         if await _send(bot, access, user_id, text):
             await db.mark_noticed(user_id, key)
     await offsite_backups(bot, db, settings, moment)
@@ -75,7 +78,7 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
             InlineKeyboardButton(text="Не напоминать", callback_data="evoff")]])
         if await _send(bot, access, user_id, EVENING_TEXT, reply_markup=kb):
             await db.mark_noticed(user_id, key)
-    for user_id, week, text in await due_digests(db, settings, now):
+    for user_id, week, text in await due_digests(db, settings, now, rates):
         if await _send(bot, access, user_id, text):
             await db.mark_digest(user_id, week)
 

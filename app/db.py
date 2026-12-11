@@ -220,7 +220,7 @@ class Database:
                                 ("trash", "note", "TEXT"), ("expenses", "usd_rate", "REAL"),
                                 ("trash", "usd_rate", "REAL"), ("expenses", "envelope", "INTEGER"),
                                 ("trash", "envelope", "INTEGER"), ("user_settings", "trip_name", "TEXT"),
-                                ("user_settings", "trip_code", "TEXT"), ("user_settings", "trip_since", "TEXT"), ("events", "year", "INTEGER"), ("events", "kind", "TEXT"),
+                                ("user_settings", "trip_code", "TEXT"), ("user_settings", "trip_since", "TEXT"), ("user_settings", "main_cur", "TEXT"), ("events", "year", "INTEGER"), ("events", "kind", "TEXT"),
                                 ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
                                 ("user_settings", "last_digest", "TEXT"),
                                 ("user_settings", "evening", "INTEGER NOT NULL DEFAULT 1")):
@@ -412,6 +412,18 @@ class Database:
         await self.conn.execute(
             "INSERT INTO user_settings(user_id, last_digest) VALUES (?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_digest=excluded.last_digest", (user_id, week))
+        await self.conn.commit()
+
+    # --- main currency -------------------------------------------------------------
+    async def main_currency(self, user_id: int) -> str:
+        cur = await self.conn.execute("SELECT main_cur FROM user_settings WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        return r[0] if r and r[0] else "GEL"
+
+    async def set_main_currency(self, user_id: int, code: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_settings(user_id, main_cur) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET main_cur=excluded.main_cur", (user_id, code))
         await self.conn.commit()
 
     # --- matching the balance with real money ------------------------------------

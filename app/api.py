@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
+from . import maincur
 from . import alerts, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
@@ -202,6 +203,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             return web.Response(status=404)
         return web.json_response({"ok": True})
 
+    async def main_json(uid: int) -> dict:
+        v = await maincur.view(db, rates, uid, settings.currency)
+        return {"code": v.code, "symbol": v.symbol, "rate": v.rate, "source": v.source, "broken": v.broken}
+
     def rec_json(r: Row, tz) -> dict:
         local = datetime.fromisoformat(r.created_at).astimezone(tz)
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
@@ -295,6 +300,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         budgets = [{"category": c, "limit": lim, "spent": await db.spent_in_category(uid, c, msince)}
                    for c, lim in (await db.get_budgets(uid)).items()]
         return web.json_response({
+            "main": await main_json(uid),
             "currency": settings.currency, "period": period, "back": -offset, "label": label,
             "today": now.astimezone(tz).strftime("%Y-%m-%d"),
             "periods": APP_PERIODS, "income": income, "expense": expense, "prev": prev,
@@ -374,7 +380,9 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                 return web.json_response({"error": "no_amounts"}, status=422)
             items = apply_custom(items, custom)
             now = datetime.now(timezone.utc)
+            main = await db.main_currency(uid)
             if repeat:
+                items = maincur.apply(items, main, str(body.get("text", "")))
                 if await create_rules(db, rates, settings.timezone, uid, repeat[0], repeat[1], items, tags, note) is None:
                     return web.json_response({"error": "no_rate"}, status=422)
                 await run_due(db, rates, settings.timezone, user_id=uid)
@@ -383,6 +391,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             if trip and any(e.kind == "expense" for e in items):
                 items = extras.apply_trip(items, trip, str(body.get("text", "")))
                 tags = extras.add_tag(tags, extras.trip_tag(trip["name"]))
+            items = maincur.apply(items, main, str(body.get("text", "")))
             converted = [await convert(e, rates) for e in items]
             if any(c is None for c in converted):
                 return web.json_response({"error": "no_rate"}, status=422)
@@ -1070,6 +1079,11 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             body = await request.json()
         except ValueError:
             body = None
+        if isinstance(body, dict) and "main" in body:
+            if body["main"] not in maincur.CHOICES:
+                return web.json_response({"error": "bad_currency"}, status=400)
+            await db.set_main_currency(request["uid"], body["main"])
+            return web.json_response({"ok": True, "main": await main_json(request["uid"])})
         if isinstance(body, dict) and "digest" in body:
             await db.set_digest(request["uid"], bool(body["digest"]))
             return web.json_response({"ok": True})

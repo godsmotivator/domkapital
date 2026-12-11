@@ -17,6 +17,7 @@ from aiohttp import web
 
 from . import alerts, ask, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
+from . import maincur
 from .api import make_app
 from .categories import UNSAVINGS, ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
@@ -92,6 +93,9 @@ def fmt(amount: float) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
+VIEW: ContextVar[maincur.View] = ContextVar("view", default=maincur.View())
+
+
 def bar(share: float, width: int = 10) -> str:
     filled = max(1, round(share * width)) if share > 0 else 0
     return "🟦" * filled + "⬜" * (width - filled)
@@ -131,6 +135,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not per_user.allow(user.id):
             return None
         token = ACCESS.set((account, role))
+        VIEW.set(await maincur.view(db, rates, account, cur))
         try:
             return await handler(event, data)
         finally:
@@ -170,13 +175,26 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         since, _, _ = period_range("month", datetime.now(timezone.utc), tz)
         spent = await db.spent_in_category(user_id, category, since)
         if spent >= limit:
-            return f"\n🚨 Лимит «{category}» превышен: {fmt(spent)} из {fmt(limit)} {cur}"
+            return f"\n🚨 Лимит «{category}» превышен: {money(spent)} из {money(limit)}"
         if spent >= limit * 0.8:
-            return f"\n⚠️ «{category}»: потрачено {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)"
+            return f"\n⚠️ «{category}»: потрачено {money(spent)} из {money(limit)} ({spent / limit * 100:.0f}%)"
         return ""
 
     def money(v: float, code: str | None = None) -> str:
-        return f"{fmt(v)} {SYMBOLS.get(code, code) if code else cur}"
+        if code:
+            return f"{fmt(v)} {SYMBOLS.get(code, code)}"
+        shown = VIEW.get()
+        return f"{fmt(shown.show(v))} {shown.symbol}"
+
+    async def typed(msg: Message, value: float, text: str = "") -> float | None:
+        """A sum the user named without a currency, in lari; None (with an answer) when the rate is unknown."""
+        shown = VIEW.get()
+        if maincur.LARI.search(text):
+            return value
+        if shown.broken:
+            await msg.answer(f"Не смог узнать курс {shown.broken}, поэтому ничего не записал. Попробуйте чуть позже.")
+            return None
+        return shown.lari(value)
 
     async def save(msg: Message, items: list[Expense], tags: str = "", note: str = "") -> None:
         uid = acc()
@@ -198,9 +216,12 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                                   c.currency, c.orig_amount, c.rate, tags=tags, note=note)
             icon, sign = {"income": ("💰", "+"), "saving": ("🐷", ""), "unsave": ("🐷", "")}.get(e.kind, ("✅", ""))
             day = {0: "", 1: " (вчера)", 2: " (позавчера)"}.get(e.days_ago, f" ({e.days_ago} дн. назад)")
-            if c.currency:
+            if c.currency and c.currency == VIEW.get().code:
+                amount_txt = f"{sign}{money(c.orig_amount, c.currency)}"
+            elif c.currency:
+                unit = "" if VIEW.get().code == "GEL" else f" {cur}"
                 amount_txt = (f"{sign}{money(c.orig_amount, c.currency)} = {sign}{money(c.amount)} "
-                              f"(курс {fmt(c.rate)}, {c.source})")
+                              f"(курс {fmt(c.rate)}{unit}, {c.source})")
             else:
                 amount_txt = f"{sign}{money(c.amount)}"
             lines.append(f"{icon} {e.description} — {amount_txt} ({e.category}){day}")
@@ -214,14 +235,32 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             sums = {k: sum(c.amount for e, c in zip(items, converted) if e.kind == k)
                     for k in ("expense", "income", "saving", "unsave")}
             names = {"expense": "расходы", "income": "доходы", "saving": "в копилку", "unsave": "из копилки"}
-            parts = [f"{names[k]} {fmt(v)}" for k, v in sums.items() if v]
-            lines.append(f"Итого: {', '.join(parts)} {cur}")
+            parts = [f"{names[k]} {money(v)}" for k, v in sums.items() if v]
+            lines.append(f"Итого: {', '.join(parts)}")
         if any(e.kind in ("saving", "unsave") for e in items):
             lines.append(f"🐷 В копилке теперь: {money(await db.savings_total(uid))}")
         if tags or note:
             lines.append(" ".join(f"#{t}" for t in tags.split()) + (f" 📝 {note}" if note else ""))
         await msg.answer("\n".join(lines) + "".join(warnings),
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+    def main_code() -> str:
+        shown = VIEW.get()
+        return shown.broken or shown.code   # a missing rate stops the record instead of writing it in lari
+
+    def match_debt(text: str, rows: list[dict]) -> tuple[dict, float] | None:
+        """A debt kept in lari is spoken about in the main currency, like every other sum."""
+        shown = VIEW.get()
+        if shown.code == "GEL" or maincur.LARI.search(text):
+            return debts.match_repayment(text, rows)
+        rows = [d if d["currency"] else {**d, "remaining": shown.show(d["remaining"]), "lari": d["remaining"]} for d in rows]
+        found = debts.match_repayment(text, rows)
+        if not found or "lari" not in found[0]:
+            return found
+        debt, amount = found
+        whole = debt["lari"]
+        paid = whole if amount >= debt["remaining"] else min(shown.lari(amount), whole)
+        return {**debt, "remaining": whole}, paid
 
     async def handle_text(msg: Message, text: str) -> None:
         if len(text) > MAX_TEXT:
@@ -231,7 +270,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         today = await bills.today_of(db, settings.timezone, acc())
         special = extras.parse(normalize_numbers(text))
         if special:
-            await do_extra(msg, special)
+            await do_extra(msg, special, text)
             return
         alert = alerts.parse(normalize_numbers(text), "GEL")
         if alert:
@@ -246,15 +285,17 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         actual = parse_actual(normalize_numbers(clean))
         if actual is not None:
-            await reconcile(msg, actual)
+            actual = await typed(msg, actual, clean)
+            if actual is not None:
+                await reconcile(msg, actual)
             return
-        repaid = debts.match_repayment(clean, await db.list_debts(acc()))
+        repaid = match_debt(clean, await db.list_debts(acc()))
         if repaid:
             await repay(msg, repaid[0], repaid[1], repaid[0]["remaining"])
             return
         loan = debts.parse_debt(normalize_numbers(clean), today)
         if loan:
-            await add_loan(msg, loan)
+            await add_loan(msg, {**loan, "text": clean})
             return
         plan = bills.parse_bill(clean, today)
         if plan:
@@ -283,6 +324,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if trip and not repeat and any(e.kind == "expense" for e in items):
             items = extras.apply_trip(items, trip, text)
             tags = extras.add_tag(tags, extras.trip_tag(trip["name"]))
+        items = maincur.apply(items, main_code(), text)
         if repeat:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
@@ -320,10 +362,20 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         await follow(cb.bot, acc(), cb.message.chat.id, cb.message.message_id)
         await shopchat.sync(db, cb.bot, acc())
 
-    async def do_extra(msg: Message, what: tuple) -> None:
+    async def do_extra(msg: Message, what: tuple, text: str = "") -> None:
         uid, kind = acc(), what[0]
-        if kind == "envelope_new":
+        if kind == "main":
+            await db.set_main_currency(uid, what[1])
+            VIEW.set(await maincur.view(db, rates, uid, cur))
+            await msg.answer(f"💱 Основная валюта: {what[1]}. Суммы без названия валюты считаю в ней и всё показываю в ней. "
+                             "Если платите в лари, напишите «лари». Прежние записи не меняются, они пересчитываются по сегодняшнему курсу."
+                             if what[1] != "GEL" else "💱 Основная валюта снова лари.")
+        elif kind == "envelope_new":
             _, name, target = what
+            if target:
+                target = await typed(msg, target, text)
+                if target is None:
+                    return
             if await db.add_envelope(uid, name, target) is None:
                 await msg.answer("Такой конверт уже есть или их слишком много.")
                 return
@@ -331,6 +383,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await msg.answer(f"✉️ Создал конверт «{name}»{goal}. Пополнить: «в конверт {name} 100».")
         elif kind == "envelope_move":
             _, name, amount, put = what
+            amount = await typed(msg, amount, text)
+            if amount is None:
+                return
             rows = await db.envelopes(uid)
             env = next((r for r in rows if r["name"].casefold() == name.casefold()), None)
             if not env or amount <= 0:
@@ -361,7 +416,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                                         lambda v: money(v, trip["code"]))
             if kind == "trip_end":
                 await db.set_trip(uid, None)
-                report += chr(10) + "Поездка закончена, суммы снова в лари."
+                report += chr(10) + f"Поездка закончена, суммы снова в {VIEW.get().symbol}."
             await msg.answer(report)
         elif kind == "event":
             _, name, day, month, year, section = what
@@ -449,7 +504,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         except ValueError:
             total = -1
         if numbers and 0 <= total < 1e12:
-            await reconcile(msg, round(total, 2))
+            actual = await typed(msg, round(total, 2))
+            if actual is not None:
+                await reconcile(msg, actual)
             return
         await msg.answer(f"На счету: {money(await db.balance(acc()))}" + chr(10) +
                          "Чтобы свериться, напишите, сколько есть на самом деле: «на руках 11» или "
@@ -473,6 +530,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     async def add_loan(msg: Message, loan: dict) -> None:
         uid = acc()
+        if not loan["currency"] and main_code() != "GEL" and not maincur.LARI.search(loan.get("text", "")):
+            loan = {**loan, "currency": main_code()}
         rate = loan["rate"]
         if loan["currency"] and rate is None:
             found = await rates.get(loan["currency"]) if rates else None
@@ -568,7 +627,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                              "«оплатить интернет 50 15 числа», «оплатить свет 80 до 20.12», "
                              "«оплатить аренду 1200 5 числа каждый месяц».")
             return
-        e = apply_custom(items[:1], custom)[0]
+        e = maincur.apply(apply_custom(items[:1], custom), main_code(), plan["rest"])[0]
         bill_id = await db.add_bill(uid, e.description, e.amount, e.category, plan["due"].isoformat(),
                                     plan["period"], e.currency, e.rate)
         days = (plan["due"] - await bills.today_of(db, settings.timezone, uid)).days
@@ -670,7 +729,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     @router.message(Command("week"))
     async def week_cmd(msg: Message) -> None:
-        text = await build_digest(db, settings, acc())
+        text = await build_digest(db, settings, acc(), rates=rates)
         await msg.answer(text or "За эту и прошлую неделю записей нет.")
 
     @router.message(Command("digest"))
@@ -709,14 +768,14 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not rows and not income:
             lines.append("\nЗаписей пока нет.")
         else:
-            lines.append(f"\n💸 Расходы: {fmt(expense)} {cur}")
+            lines.append(f"\n💸 Расходы: {money(expense)}")
             if income:
-                lines.append(f"💰 Доходы: {fmt(income)} {cur}")
-                lines.append(f"📈 Баланс: {'+' if income >= expense else '−'}{fmt(abs(income - expense))} {cur}")
+                lines.append(f"💰 Доходы: {money(income)}")
+                lines.append(f"📈 Баланс: {'+' if income >= expense else '−'}{money(abs(income - expense))}")
             if rows:
                 lines.append("")
                 for c, s, n in rows:
-                    lines.append(f"{c}: {fmt(s)} {cur} ({s / expense * 100:.0f}%)\n{bar(s / expense)}")
+                    lines.append(f"{c}: {money(s)} ({s / expense * 100:.0f}%)\n{bar(s / expense)}")
         kb = [[InlineKeyboardButton(text=("• " if k == period else "") + v, callback_data=f"stats:{k}")
                for k, v in PERIODS.items()]]
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
@@ -748,7 +807,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m %H:%M")
             sign = {"income": "+", "saving": "🐷 −", "unsave": "🐷 +", "adjust": "⚖️ +" if r.amount > 0 else "⚖️ −"}.get(r.kind, "−")
             orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
-            lines.append(f"{i}. {when} · {r.description} — {sign}{fmt(abs(r.amount))} {cur}{orig} ({r.category})")
+            lines.append(f"{i}. {when} · {r.description} — {sign}{money(abs(r.amount))}{orig} ({r.category})")
         buttons = [InlineKeyboardButton(text=f"❌ {i}", callback_data=f"del:{r.id}") for i, r in enumerate(rows, 1)]
         kb = [buttons[i:i + 5] for i in range(0, len(buttons), 5)]
         await msg.answer("\n".join(lines) + "\n\nНажмите ❌ с номером, чтобы удалить запись.",
@@ -758,7 +817,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     async def undo(msg: Message) -> None:
         r = await db.undo(acc())
         await msg.answer("Нечего отменять." if r is None else
-                         f"↩️ Отменено: {r.description} — {fmt(abs(r.amount))} {cur}")
+                         f"↩️ Отменено: {r.description} — {money(abs(r.amount))}")
 
     @router.message(Command("export"))
     async def export(msg: Message) -> None:
@@ -787,17 +846,17 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                 line = f"{fmt(h['qty'])} {name}"
                 if h["rate"]:
                     sign = "+" if h["pnl"] >= 0 else "−"
-                    line += (f" — сейчас {fmt(h['rate'])} {cur} за 1, стоит {fmt(h['value'])} {cur} "
-                             f"(вложено {fmt(h['cost'])}, {sign}{fmt(abs(h['pnl']))})")
+                    line += (f" — сейчас {money(h['rate'])} за 1, стоит {money(h['value'])} "
+                             f"(вложено {money(h['cost'])}, {sign}{money(abs(h['pnl']))})")
                 else:
-                    line += f" — курс недоступен, вложено {fmt(h['cost'])} {cur}"
+                    line += f" — курс недоступен, вложено {money(h['cost'])}"
                 lines.append(line)
             lines.append("")
         for r in rows:
             when = datetime.fromisoformat(r.created_at).astimezone(tz).strftime("%d.%m")
             sign = "+" if r.kind == "saving" else "−"
             orig = f" [{money(r.orig_amount, r.currency)}]" if r.currency else ""
-            lines.append(f"{when} {sign}{fmt(r.amount)} {cur}{orig}")
+            lines.append(f"{when} {sign}{money(r.amount)}{orig}")
         lines.append("\nПополнить: «в копилку 100» или «копилка 50 usd по курсу 2.7». Снять: «из копилки 30».")
         await msg.answer("\n".join(lines))
 
@@ -886,8 +945,12 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                 await msg.answer("Формат: /budget продукты 20000\nУбрать лимит: /budget продукты 0\n"
                                  f"Категории: {', '.join(ALL_CATEGORIES)}")
                 return
+            if amount:
+                amount = await typed(msg, amount)
+                if amount is None:
+                    return
             await db.set_budget(uid, cat, amount)
-            await msg.answer(f"✅ Лимит «{cat}»: {fmt(amount)} {cur} в месяц" if amount else f"Лимит «{cat}» убран.")
+            await msg.answer(f"✅ Лимит «{cat}»: {money(amount)} в месяц" if amount else f"Лимит «{cat}» убран.")
             return
         budgets = await db.get_budgets(uid)
         if not budgets:
@@ -899,7 +962,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         lines = ["🎯 Лимиты на месяц:"]
         for c, limit in budgets.items():
             spent = await db.spent_in_category(uid, c, since)
-            lines.append(f"{c}: {fmt(spent)} из {fmt(limit)} {cur} ({spent / limit * 100:.0f}%)\n{bar(min(spent / limit, 1))}")
+            lines.append(f"{c}: {money(spent)} из {money(limit)} ({spent / limit * 100:.0f}%)\n{bar(min(spent / limit, 1))}")
         await msg.answer("\n".join(lines))
 
     # --- buttons under records -------------------------------------------------
@@ -942,7 +1005,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         row = await db.get(acc(), int(rec_id))
         if row is None or not await db.set_category(acc(), row.id, cat):
             return await cb.answer("Запись не найдена")
-        await cb.message.edit_text(f"🏷 {row.description} — {fmt(row.amount)} {cur} → {cat}")
+        await cb.message.edit_text(f"🏷 {row.description} — {money(row.amount)} → {cat}")
         await cb.answer("Категория изменена")
 
     # --- voice and text --------------------------------------------------------

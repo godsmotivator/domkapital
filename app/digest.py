@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
+from .maincur import view as main_view
 from .config import Settings
 from .db import Database
 from .periods import period_range
@@ -23,10 +24,11 @@ def _change(now: float, before: float) -> str:
     return " (как на прошлой неделе)" if pct == 0 else f" ({'▲' if pct > 0 else '▼'} {abs(pct)}%)"
 
 
-async def build_digest(db: Database, settings: Settings, user_id: int, now: datetime | None = None) -> str | None:
+async def build_digest(db: Database, settings: Settings, user_id: int, now: datetime | None = None,
+                       rates=None) -> str | None:
     """Text for the current week, or None when there is nothing to report."""
     now = now or datetime.now(timezone.utc)
-    cur = settings.currency
+    shown = (await main_view(db, rates, user_id, settings.currency)).text
     tz = await user_tz(db, settings.timezone, user_id)
     since, until, label = period_range("week", now, tz)
     psince, puntil, _ = period_range("week", now, tz, -1)
@@ -36,29 +38,29 @@ async def build_digest(db: Database, settings: Settings, user_id: int, now: date
         return None
     expense, income = totals.get("expense", 0.0), totals.get("income", 0.0)
     lines = [f"🗓 Итог недели · {label}", "",
-             f"💸 Расходы: {_n(expense)} {cur}{_change(expense, prev.get('expense', 0.0))}"]
+             f"💸 Расходы: {shown(expense)}{_change(expense, prev.get('expense', 0.0))}"]
     if income:
-        lines.append(f"💰 Доходы: {_n(income)} {cur}")
+        lines.append(f"💰 Доходы: {shown(income)}")
     before = {c: s for c, s, _ in await db.stats(user_id, psince, puntil)}
     rows = await db.stats(user_id, since, until)
     if rows:
         lines += ["", "Больше всего:"]
-        lines += [f"• {c}: {_n(s)} {cur}{_change(s, before.get(c, 0.0))}" for c, s, _ in rows[:3]]
+        lines += [f"• {c}: {shown(s)}{_change(s, before.get(c, 0.0))}" for c, s, _ in rows[:3]]
         top = await db.top(user_id, since, until, 1)
         if top:
-            lines.append(f"\nСамая крупная трата: {top[0].description} — {_n(top[0].amount)} {cur}")
+            lines.append(f"\nСамая крупная трата: {top[0].description} — {shown(top[0].amount)}")
     today = now.astimezone(tz).date()
     soon = [r for r in await db.list_recurring(user_id)
             if r["kind"] not in ("saving", "unsave") and 0 < (date.fromisoformat(r["next_date"]) - today).days <= 7]
     if soon:
         lines += ["", "На следующей неделе по расписанию:"]
-        lines += [f"• {date.fromisoformat(r['next_date']):%d.%m} {r['description']} — {_n(r['amount'])} {cur}"
+        lines += [f"• {date.fromisoformat(r['next_date']):%d.%m} {r['description']} — {shown(r['amount'])}"
                   for r in sorted(soon, key=lambda r: r["next_date"])]
     bills = [b for b in await db.list_bills(user_id) if (date.fromisoformat(b["due_date"]) - today).days <= 7]
     if bills:
         lines += ["", "Нужно оплатить:"]
         for b in bills:
-            money = f"{_n(b['amount'])} {b['currency'] or cur}"
+            money = f"{_n(b['amount'])} {b['currency']}" if b["currency"] else shown(b["amount"])
             late = " — просрочено" if date.fromisoformat(b["due_date"]) < today else ""
             lines.append(f"• {date.fromisoformat(b['due_date']):%d.%m} {b['name']} — {money}{late}")
     return "\n".join(lines)
@@ -87,7 +89,8 @@ async def due_evenings(db: Database, settings: Settings, now: datetime | None = 
     return out
 
 
-async def due_digests(db: Database, settings: Settings, now: datetime | None = None) -> list[tuple[int, str, str]]:
+async def due_digests(db: Database, settings: Settings, now: datetime | None = None,
+                      rates=None) -> list[tuple[int, str, str]]:
     """(user_id, week key, text) for everyone whose Sunday evening has come and was not served yet."""
     now = now or datetime.now(timezone.utc)
     out = []
@@ -100,7 +103,7 @@ async def due_digests(db: Database, settings: Settings, now: datetime | None = N
         enabled, last = await db.digest_state(uid)
         if not enabled or last == week:
             continue
-        text = await build_digest(db, settings, uid, now)
+        text = await build_digest(db, settings, uid, now, rates)
         if text:
             out.append((uid, week, text))
     return out
