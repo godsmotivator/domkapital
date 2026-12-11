@@ -980,6 +980,46 @@ async function loadRates(quiet) {
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
 }
 
+/* ---------- what the bot understands ---------- */
+const HELP = [
+  ["💸 Траты и доходы", ["кофе 8", "такси 12 и продукты 64", "вчера обед 35", "+500 зарплата", "куртка 50 usd по курсу 2.7"],
+    "Можно писать или говорить голосом. Метка и заметка: «такси 12 #отпуск (из аэропорта)»."],
+  ["❓ Спросить", ["сколько ушло на такси в этом месяце?", "когда я последний раз платил за интернет?", "на что ушли деньги на прошлой неделе?", "на чём можно сэкономить?"]],
+  ["🛒 Покупки", ["купить молоко, хлеб", "в список порошок", "список"],
+    "Список без цен, в столбик или через запятую, добавится сам."],
+  ["⚖️ Сверить баланс", ["на руках 11", "наличные 40, карта 25"]],
+  ["🐷 Копилка", ["в копилку 100", "в копилку 0.01 btc", "из копилки 50"]],
+  ["🤝 Долги", ["дал в долг Гиоргию 100 до пятницы", "занял у Нино 200", "Гиоргий вернул 40"]],
+  ["📅 Оплаты и повторы", ["оплатить интернет 50 до 15 числа", "каждый месяц 5 числа аренда 1200"]],
+  ["🔔 Сигналы по курсу", ["напиши, когда доллар поднимется выше 2,70", "сообщи, когда SOL будет выше 70"]],
+  ["⌨️ Команды", ["/last", "/undo", "/stats", "/list", "/signals", "/backup"],
+    "Последние записи, отмена, статистика, покупки, сигналы, копия данных."],
+];
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {                                       // some phones do not give the page the clipboard
+    const area = el("textarea"); area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+    document.body.append(area); area.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (x) {}
+    area.remove(); return ok;
+  }
+}
+function openHelp() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "❓ Что умеет бот"), el("div", "hint", "Нажмите на пример: он скопируется, останется вставить в чат с ботом и отправить."));
+    for (const [title, examples, note] of HELP) {
+      const box = el("div", "examples");
+      for (const text of examples) {
+        const b = el("button", "example", text); b.type = "button";
+        b.onclick = async () => { haptic("tap"); toast(await copyText(text) ? "Скопировано: " + text : "Не получилось скопировать"); };
+        box.append(b);
+      }
+      sh.append(el("div", "label", title), box);
+      if (note) sh.append(el("div", "hint", note));
+    }
+  });
+}
+
 /* ---------- rate alerts ---------- */
 function openAlerts(board, preset) {
   const value = code => code === "GEL" ? 1 : (board.rates.find(r => r.code === code) || {}).value;
@@ -1470,7 +1510,9 @@ async function renderMore() {
   ev.append(el("span", "", "Напоминать в 21:00, если нет записей"), evbox);
   const looks = el("button", "linkrow"); looks.append(el("span", "", "🎨 Оформление: тема и цвета"), el("span", "muted", "›"));
   looks.onclick = openLook;
-  card.append(looks, cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
+  const memo = el("button", "linkrow"); memo.append(el("span", "", "❓ Что умеет бот"), el("span", "muted", "›"));
+  memo.onclick = openHelp;
+  card.append(memo, looks, cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };

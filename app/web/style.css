@@ -377,3 +377,6 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .shopfoot .btn { width: auto; flex: none; min-width: 120px; margin: 0; }
 .bell { margin: 12px 0 0; }
 #page-rates .card .rec { cursor: pointer; }
+/* examples of what to send to the bot: tap to copy */
+.examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.example { border: 1px solid rgba(128, 128, 128, .16); background: var(--card); color: var(--text); border-radius: 14px; padding: 8px 12px; font-size: 14px; text-align: left; }
