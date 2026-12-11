@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -17,7 +18,8 @@ _TRIP_END = re.compile(r"^(?:конец поездки|закончить пое
                        re.IGNORECASE)
 _TRIP = re.compile(r"^поездка(?:\s+в)?(?:\s+(?P<rest>\D+?))?[.!?]?$", re.IGNORECASE)
 _EVENT = re.compile(r"^(?P<what>день рождения|др|праздник|годовщина)\s+(?P<who>.+?)\s+(?P<d>\d{1,2})"
-                    r"(?:[./](?P<m>\d{1,2})|\s+(?P<month>[а-яё]+))$", re.IGNORECASE)
+                    r"(?:[./](?P<m>\d{1,2})(?:[./](?P<y1>\d{4}))?"
+                    r"|\s+(?P<month>[а-яё]+)(?:\s+(?P<y2>\d{4})(?:\s*(?:года|г\.?))?)?)$", re.IGNORECASE)
 _LARI = re.compile(r"лари|₾|\bgel\b", re.IGNORECASE)
 
 
@@ -42,11 +44,12 @@ def parse(text: str) -> tuple | None:
         month = int(m["m"]) if m["m"] else next(
             (i + 1 for i, stem in enumerate(MONTHS_GEN) if m["month"].lower().startswith(stem[:3])), 0)
         day = int(m["d"])
-        if not valid_date(day, month):
+        year = int(m["y1"] or m["y2"] or 0) or None
+        if not valid_date(day, month, year):
             return None
         who, what = m["who"].strip()[:40], m["what"].lower()
         name = who if what == "праздник" else f"{'день рождения' if what == 'др' else what} {who}"
-        return "event", name[:1].upper() + name[1:], day, month
+        return "event", name[:1].upper() + name[1:], day, month, year
     return None
 
 
@@ -89,10 +92,12 @@ def trip_report(trip: dict, totals: dict, money, local_money) -> str:
 
 
 # --- dates to remember -------------------------------------------------------
-def valid_date(day: int, month: int) -> bool:
+def valid_date(day: int, month: int, year: int | None = None) -> bool:
+    if year is not None and not 1900 <= year <= date.today().year:
+        return False
     try:
-        date(2024, month, day)  # a leap year: 29 February is a real birthday
-        return True
+        # without a year take a leap one: 29 February is a real birthday
+        return date(year or 2024, month, day) <= date.today() or year is None
     except ValueError:
         return False
 
@@ -108,9 +113,35 @@ def next_date(day: int, month: int, today: date) -> date:
     return when
 
 
+def years_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "год"
+    return "года" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "лет"
+
+
+def exact_age(born: date, today: date) -> tuple[int, int, int]:
+    """Full years, months and days lived."""
+    months = (today.year - born.year) * 12 + today.month - born.month - (today.day < born.day)
+    year, month = divmod(born.year * 12 + born.month - 1 + months, 12)
+    anchor = date(year, month + 1, min(born.day, monthrange(year, month + 1)[1]))
+    if anchor > today:  # born at the end of a month, today is the end of a shorter one
+        months, anchor = months - 1, today
+    return months // 12, months % 12, (today - anchor).days
+
+
 def event_view(rows: list[dict], today: date) -> list[dict]:
-    out = [{**r, "date": next_date(r["day"], r["month"], today).isoformat(),
-            "days_left": (next_date(r["day"], r["month"], today) - today).days} for r in rows]
+    out = []
+    for r in rows:
+        when = next_date(r["day"], r["month"], today)
+        view = {**r, "date": when.isoformat(), "days_left": (when - today).days, "turns": "", "age": ""}
+        if r.get("year") and when.year > r["year"]:
+            n = when.year - r["year"]
+            view["turns"] = f"{n} {years_word(n)}"
+            born = date(r["year"], r["month"], r["day"])
+            if born <= today:
+                y, m, d = exact_age(born, today)
+                view["age"] = f"{y} {years_word(y)} {m} мес. {d} дн."
+        out.append(view)
     return sorted(out, key=lambda r: r["days_left"])
 
 
@@ -128,10 +159,12 @@ async def due_events(db, settings, now: datetime) -> list[tuple[int, str, str]]:
         for e in event_view(await db.list_events(user_id), local.date()):
             if e["days_left"] > 7:
                 continue
-            key = f"{'eventday' if e['days_left'] == 0 else 'event'}:{e['id']}:{e['date'][:4]}"
+            key = f"{'eventday' if e['days_left'] == 0 else 'event'}:{e['id']}:{e['date']}"
             if await db.noticed(user_id, key):
                 continue
             text = f"🎁 {e['name']}: {when_text(e['days_left'])}, {int(e['date'][8:])} {MONTHS_GEN[int(e['date'][5:7]) - 1]}."
+            if e["turns"]:
+                text += f" Исполн{'яется' if e['days_left'] == 0 else 'ится'} {e['turns']}."
             usual = await db.average_expense(user_id, "Подарки")
             if usual and e["days_left"]:
                 text += f"\nНа подарки у вас в среднем уходит {usual:,.0f} {settings.currency}.".replace(",", " ")

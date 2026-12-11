@@ -364,11 +364,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                 report += chr(10) + "Поездка закончена, суммы снова в лари."
             await msg.answer(report)
         elif kind == "event":
-            _, name, day, month = what
-            if await db.add_event(uid, name, day, month) is None:
+            _, name, day, month, year = what
+            if await db.add_event(uid, name, day, month, year) is None:
                 await msg.answer("Дат уже слишком много, уберите лишние в приложении.")
                 return
-            await msg.answer(f"🎁 Запомнил: {name}, {day:02d}.{month:02d}. Напомню за неделю и в сам день.")
+            await msg.answer(f"🎁 Запомнил: {name}, {day:02d}.{month:02d}{f'.{year}' if year else ''}. Напомню за неделю и в сам день.")
 
     async def reply_question(msg: Message, text: str) -> None:
         uid = acc()

@@ -898,20 +898,32 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         today = datetime.now(await user_tz(db, settings.timezone, request["uid"])).date()
         return web.json_response({"events": extras.event_view(await db.list_events(request["uid"]), today)})
 
-    @routes.post("/api/events")
-    async def event_add(request: web.Request):
-        body = await body_of(request)
+    def event_of(body: dict) -> tuple | None:
         name = clean_name(body.get("name"), 60)
         try:
             day, month = int(body["day"]), int(body["month"])
+            year = int(body["year"]) if body.get("year") else None
         except (ValueError, KeyError, TypeError):
+            return None
+        return (name, day, month, year) if name and extras.valid_date(day, month, year) else None
+
+    @routes.post("/api/events")
+    async def event_add(request: web.Request):
+        event = event_of(await body_of(request))
+        if event is None:
             return web.json_response({"error": "bad_request"}, status=400)
-        if not name or not extras.valid_date(day, month):
-            return web.json_response({"error": "bad_request"}, status=400)
-        event_id = await db.add_event(request["uid"], name, day, month)
+        event_id = await db.add_event(request["uid"], *event)
         if event_id is None:
             return web.json_response({"error": "too_many"}, status=409)
         return web.json_response({"id": event_id})
+
+    @routes.put("/api/events/{vid}")
+    async def event_edit(request: web.Request):
+        vid, event = as_id(request.match_info["vid"]), event_of(await body_of(request))
+        if event is None:
+            return web.json_response({"error": "bad_request"}, status=400)
+        ok = vid is not None and await db.update_event(request["uid"], vid, *event)
+        return web.json_response({"updated": bool(ok)}, status=200 if ok else 404)
 
     @routes.delete("/api/events/{vid}")
     async def event_remove(request: web.Request):

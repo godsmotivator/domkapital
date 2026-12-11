@@ -18,16 +18,18 @@ from tests.test_api import H, client  # noqa: F401  (fixture)
     ("поездка в Стамбул лиры", ("trip_start", "Стамбул", "TRY")),
     ("поездка", ("trip_status",)),
     ("конец поездки", ("trip_end",)),
-    ("день рождения мамы 18 декабря", ("event", "День рождения мамы", 18, 12)),
-    ("др Нино 5.03", ("event", "День рождения Нино", 5, 3)),
-    ("праздник годовщина 12.05", ("event", "Годовщина", 12, 5)),
+    ("день рождения мамы 18 декабря", ("event", "День рождения мамы", 18, 12, None)),
+    ("др Нино 5.03", ("event", "День рождения Нино", 5, 3, None)),
+    ("праздник годовщина 12.05", ("event", "Годовщина", 12, 5, None)),
+    ("день рождения мамы 18 декабря 1970 года", ("event", "День рождения мамы", 18, 12, 1970)),
+    ("др бабушки 6.03.1950", ("event", "День рождения бабушки", 6, 3, 1950)),
 ])
 def test_phrases(text, want):
     assert extras.parse(text) == want
 
 
 @pytest.mark.parametrize("text", ["кофе 8", "поездка на такси 20", "поездка в горы", "день рождения мамы 100",
-                                  "подарок на день рождения 50", "в копилку 100", "др Нино 40.13"])
+                                  "подарок на день рождения 50", "в копилку 100", "др Нино 40.13", "др Нино 29.02.2001", "др Нино 5.03.2999"])
 def test_other_messages(text):
     assert extras.parse(text) is None
 
@@ -89,3 +91,25 @@ async def test_api(client):  # noqa: F811
     assert (await c.post("/api/events", json={"name": "Мама", "day": 31, "month": 2}, headers=H())).status == 400
     assert (await c.post("/api/events", json={"name": "Мама", "day": 18, "month": 12}, headers=H())).status == 200
     assert (await (await c.get("/api/events", headers=H())).json())["events"][0]["name"] == "Мама"
+
+
+def test_age():
+    assert extras.exact_age(date(1970, 12, 18), date(2026, 12, 11)) == (55, 11, 23)
+    assert extras.exact_age(date(2000, 1, 31), date(2026, 3, 1)) == (26, 1, 1)
+    assert [extras.years_word(n) for n in (1, 2, 5, 11, 21, 112)] == ["год", "года", "лет", "лет", "год", "лет"]
+    row = {"id": 1, "name": "Мама", "day": 18, "month": 12, "year": 1970}
+    view = extras.event_view([row], date(2026, 12, 11))[0]
+    assert view["turns"] == "56 лет" and view["age"] == "55 лет 11 мес. 23 дн."
+    assert extras.event_view([{**row, "year": None}], date(2026, 12, 11))[0]["turns"] == ""
+
+
+async def test_edit_event(client):  # noqa: F811
+    c, db = client
+    body = {"name": "Мама", "day": 18, "month": 12}
+    eid = (await (await c.post("/api/events", json=body, headers=H())).json())["id"]
+    url = f"/api/events/{eid}"
+    assert (await c.put(url, json={**body, "year": 1970}, headers=H())).status == 200
+    assert (await c.put(url, json={**body, "year": 1800}, headers=H())).status == 400
+    assert (await c.put("/api/events/999", json=body, headers=H())).status == 404
+    got = (await (await c.get("/api/events", headers=H())).json())["events"][0]
+    assert got["year"] == 1970 and got["age"]

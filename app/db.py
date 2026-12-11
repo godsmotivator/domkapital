@@ -220,7 +220,7 @@ class Database:
                                 ("trash", "note", "TEXT"), ("expenses", "usd_rate", "REAL"),
                                 ("trash", "usd_rate", "REAL"), ("expenses", "envelope", "INTEGER"),
                                 ("trash", "envelope", "INTEGER"), ("user_settings", "trip_name", "TEXT"),
-                                ("user_settings", "trip_code", "TEXT"), ("user_settings", "trip_since", "TEXT"),
+                                ("user_settings", "trip_code", "TEXT"), ("user_settings", "trip_since", "TEXT"), ("events", "year", "INTEGER"),
                                 ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
                                 ("user_settings", "last_digest", "TEXT"),
                                 ("user_settings", "evening", "INTEGER NOT NULL DEFAULT 1")):
@@ -790,14 +790,21 @@ class Database:
 
     # --- dates to remember
     async def list_events(self, user_id: int) -> list[dict]:
-        cur = await self.conn.execute("SELECT id, name, day, month FROM events WHERE user_id=? ORDER BY id", (user_id,))
-        return [{"id": i, "name": n, "day": d, "month": m} for i, n, d, m in await cur.fetchall()]
+        cur = await self.conn.execute("SELECT id, name, day, month, year FROM events WHERE user_id=? ORDER BY id", (user_id,))
+        return [{"id": i, "name": n, "day": d, "month": m, "year": y} for i, n, d, m, y in await cur.fetchall()]
 
-    async def add_event(self, user_id: int, name: str, day: int, month: int, limit: int = 100) -> int | None:
+    async def update_event(self, user_id: int, event_id: int, name: str, day: int, month: int, year: int | None) -> bool:
+        cur = await self.conn.execute("UPDATE events SET name=?, day=?, month=?, year=? WHERE id=? AND user_id=?",
+                                      (name, day, month, year, event_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def add_event(self, user_id: int, name: str, day: int, month: int, year: int | None = None,
+                        limit: int = 100) -> int | None:
         if len(await self.list_events(user_id)) >= limit:
             return None
-        cur = await self.conn.execute("INSERT INTO events(user_id, name, day, month) VALUES (?,?,?,?)",
-                                      (user_id, name, day, month))
+        cur = await self.conn.execute("INSERT INTO events(user_id, name, day, month, year) VALUES (?,?,?,?,?)",
+                                      (user_id, name, day, month, year))
         await self.conn.commit()
         return cur.lastrowid
 
