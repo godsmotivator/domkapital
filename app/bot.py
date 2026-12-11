@@ -975,7 +975,32 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     async def text(msg: Message) -> None:
         await handle_text(msg, msg.text)
 
+    async def say(account_id: int, role: str, bot, spoken: str) -> Spoken:
+        """The app's microphone: the same understanding as in the chat, the answers go back to the app."""
+        heard = Spoken(bot)
+        token = ACCESS.set((account_id, role))
+        try:
+            await handle_text(heard, normalize_speech(spoken))
+        finally:
+            ACCESS.reset(token)
+        return heard
+
+    router.say = say
     return router
+
+
+class Spoken:
+    """Stands in for a chat message when the words were said in the app."""
+
+    def __init__(self, bot):
+        self.bot, self.replies, self.adjust = bot, [], None
+
+    async def answer(self, text: str, reply_markup=None, **_) -> None:
+        self.replies.append(text)
+        for row in getattr(reply_markup, "inline_keyboard", []):
+            for button in row:
+                if (button.callback_data or "").startswith("adjx:"):
+                    self.adjust = int(button.callback_data.split(":", 1)[1])
 
 
 async def run() -> None:
@@ -999,10 +1024,11 @@ async def run() -> None:
         return found[0] if found else None
 
     db.usd_rate = usd_rate  # piggy bank moves remember the dollar rate of their day
-    dp.include_router(build_router(settings, db, llm, rates))
+    router = build_router(settings, db, llm, rates)
+    dp.include_router(router)
     runner = None
     if settings.webapp_url:
-        runner = web.AppRunner(make_app(settings, db, llm, bot, rates))
+        runner = web.AppRunner(make_app(settings, db, llm, bot, rates, say=router.say))
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", settings.web_port).start()
         log.info("Mini App API on 127.0.0.1:%s, public URL %s", settings.web_port, settings.webapp_url)

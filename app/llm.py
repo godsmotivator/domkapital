@@ -102,13 +102,13 @@ class LLMClient:
         except (KeyError, IndexError, ValueError) as e:
             raise LLMError("LLM returned unparsable answer") from e
 
-    async def transcribe(self, audio: bytes, filename: str = "voice.ogg") -> str:
+    async def transcribe(self, audio: bytes, filename: str = "voice.ogg", mime: str = "audio/ogg") -> str:
         async with httpx.AsyncClient(timeout=120) as client:
             r = await client.post(
                 f"{self._base}/audio/transcriptions",
                 headers=self._headers,
                 data={"model": self._whisper, "language": "ru", "prompt": WHISPER_HINT},
-                files={"file": (filename, audio, "audio/ogg")},
+                files={"file": (filename, audio, mime)},
             )
         if r.status_code != 200:
             raise LLMError(f"Whisper HTTP {r.status_code}")

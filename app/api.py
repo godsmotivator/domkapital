@@ -110,7 +110,7 @@ def as_id(value) -> int | None:
 
 
 def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
-             rates: RateService | None = None) -> web.Application:
+             rates: RateService | None = None, say=None) -> web.Application:
     access = Access(db, settings.allowed_users)
 
     async def who(request: web.Request) -> tuple[dict, int, str] | None:
@@ -815,6 +815,43 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if removed and amount:   # only the request that really took the items off writes the expense
             await db.add(uid, amount, ("покупки: " + ", ".join(names))[:100], "Продукты")
         return web.json_response({"removed": removed, "recorded": bool(removed and amount)})
+
+    # ---- the microphone ---------------------------------------------------------
+    # what phones record: Android gives webm, iPhones mp4
+    sounds = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav"}
+
+    @routes.post("/api/voice")
+    async def voice(request: web.Request):
+        uid = request["uid"]
+        if llm is None or say is None:
+            return web.json_response({"error": "unavailable"}, status=503)
+        mime = request.content_type
+        if mime not in sounds:
+            return web.json_response({"error": "bad_format"}, status=415)
+        if not (llm_minute.allow(uid) and llm_day.allow(uid)):
+            return web.json_response({"error": "too_many_requests"}, status=429)
+        audio = bytearray()  # read by hand: the common request limit is far smaller than a recording
+        async for chunk in request.content.iter_chunked(65536):
+            audio += chunk
+            if len(audio) > 900_000:
+                return web.json_response({"error": "too_long"}, status=413)
+        try:
+            text = await llm.transcribe(bytes(audio), "voice." + sounds[mime], mime) if audio else ""
+        except Exception as e:
+            log.warning("Transcription failed (api): %s", e)
+            return web.json_response({"error": "not_recognised"}, status=422)
+        if not text:
+            return web.json_response({"error": "silence"}, status=422)
+        before = {r.id for r in await db.last(uid, 50)}
+        heard = await say(uid, request["role"], bot, text)
+        added = [r.id for r in await db.last(uid, 50) if r.id not in before]
+        return web.json_response({"heard": text, "replies": heard.replies, "added": added, "adjust": heard.adjust})
+
+    @routes.post("/api/adjust/{rid}/expense")
+    async def adjust_expense(request: web.Request):
+        rid = as_id(request.match_info["rid"])
+        amount = await db.adjust_to_expense(request["uid"], rid) if rid is not None else None
+        return web.json_response({"amount": amount}, status=200 if amount is not None else 404)
 
     # ---- envelopes, trips and dates -------------------------------------------
     async def trip_view(uid: int) -> dict | None:

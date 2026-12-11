@@ -157,11 +157,14 @@ function fatal(err) {
 
 /* ---------- bottom sheet ---------- */
 function openSheet(build) {
+  leaveSheet();
   const sh = $("sheet"); sh.replaceChildren(el("div", "grab")); build(sh);
   $("sheetBg").classList.add("on");
   if (tg && tg.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeSheet); }
 }
+function leaveSheet() { const f = S.onLeave; S.onLeave = null; if (f) f(); }
 function closeSheet() {
+  leaveSheet();
   closePick();
   $("sheetBg").classList.remove("on");
   if (tg && tg.BackButton) { tg.BackButton.offClick(closeSheet); tg.BackButton.hide(); }
@@ -476,6 +479,70 @@ function openEdit(r) {
     const del = el("button", "btn danger", "Удалить запись");
     del.onclick = () => removeRecord(r);
     sh.append(save, again, del);
+  });
+}
+
+/* ---------- the microphone ---------- */
+const VOICE_SECONDS = 60;
+const VOICE_ERRORS = {silence: "Ничего не расслышал", too_long: "Слишком длинная запись", too_many_requests: "Слишком часто, подождите немного",
+  unavailable: "Голос не настроен на сервере"};
+function openVoice() {
+  openSheet(sh => {
+    const title = el("h3", "", "Говорите"), big = el("button", "mic"), info = el("div", "hint center"), out = el("div");
+    const typed = el("button", "btn ghost", "✍️ Написать или заполнить вручную");
+    typed.onclick = () => openAdd(); big.type = "button"; big.setAttribute("aria-label", "Запись");
+    let rec = null, gone = false, timer = 0;
+    const stop = () => { clearTimeout(timer); if (rec && rec.state !== "inactive") rec.stop(); };
+    S.onLeave = () => { gone = true; stop(); };
+    const idle = (head, hint) => {
+      title.textContent = head; info.textContent = hint; big.textContent = "🎙"; big.className = "mic"; big.disabled = false; big.onclick = start;
+    };
+    async function start() {
+      out.replaceChildren(); big.disabled = true;
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+      catch (e) { return idle("Нет доступа к микрофону", "Разрешите микрофон для Telegram в настройках телефона или напишите текстом."); }
+      const release = () => stream.getTracks().forEach(t => t.stop());
+      if (gone) return release();
+      const parts = [];
+      try { rec = new MediaRecorder(stream, {audioBitsPerSecond: 32000}); }
+      catch (e) { release(); return idle("Запись не поддерживается", "Этот телефон не даёт записывать звук здесь. Напишите текстом."); }
+      rec.ondataavailable = e => parts.push(e.data);
+      rec.onstop = () => { release(); if (!gone) upload(new Blob(parts, {type: (rec.mimeType || "audio/webm").split(";")[0]})); };
+      rec.start(); timer = setTimeout(stop, VOICE_SECONDS * 1000); haptic("tap");
+      title.textContent = "Слушаю…"; info.textContent = "Нажмите ещё раз, когда закончите";
+      big.textContent = "■"; big.className = "mic on"; big.disabled = false; big.onclick = stop;
+    }
+    async function upload(blob) {
+      title.textContent = "Разбираю…"; info.textContent = ""; big.textContent = "⏳"; big.className = "mic"; big.disabled = true;
+      let r;
+      try { r = await api("/api/voice", {method: "POST", body: blob, headers: {"Content-Type": blob.type}}); }
+      catch (e) { return idle("Не получилось", VOICE_ERRORS[e.message] || "Попробуйте ещё раз"); }
+      if (gone) return;
+      haptic("success"); idle("Готово", "«" + r.heard + "»");
+      for (const text of r.replies) out.append(el("div", "card reply", text));
+      if (r.added.length) {
+        const undo = el("button", "btn danger", "↩️ Отменить запись");
+        undo.onclick = async () => {
+          undo.disabled = true;
+          try { for (const id of r.added) await send("DELETE", "/api/records/" + id); toast("Отменено"); undo.remove(); refresh(true); }
+          catch (e) { undo.disabled = false; toast("Не получилось"); }
+        };
+        out.append(undo);
+      }
+      if (r.adjust) {
+        const fix = el("button", "btn ghost", "Записать разницу как расход");
+        fix.onclick = async () => {
+          try { await send("POST", "/api/adjust/" + r.adjust + "/expense"); fix.remove(); toast("Записал расход"); refresh(true); }
+          catch (e) { toast("Не получилось"); }
+        };
+        out.append(fix);
+      }
+      refresh(true);
+    }
+    sh.append(title, big, info, out, typed);
+    idle("Говорите", "Например: «кофе 8, такси 12»");
+    start();
   });
 }
 
@@ -1748,7 +1815,7 @@ function setPage(p, target) {
 applyLook();
 if (tg && tg.onEvent) tg.onEvent("themeChanged", applyLook);
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => { haptic("tap"); setPage(t.dataset.page); });
-$("fab").onclick = () => { haptic("tap"); openAdd(); };
+$("fab").onclick = () => { haptic("tap"); openVoice(); };
 
 async function loadSummary(quiet) {
   try {
