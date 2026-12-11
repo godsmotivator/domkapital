@@ -4,14 +4,14 @@ from __future__ import annotations
 import re
 
 SYMBOLS = {"GEL": "₾", "USD": "$", "EUR": "€", "GBP": "£", "RUB": "₽", "TRY": "₺", "UAH": "₴",
-           "KZT": "₸", "AMD": "֏", "AZN": "₼",
+           "KZT": "₸", "AMD": "֏", "AZN": "₼", "UZS": "сўм",
            "BTC": "₿", "ETH": "Ξ", "USDT": "USDT", "USDC": "USDC", "TON": "TON", "SOL": "SOL", "BNB": "BNB",
            "XRP": "XRP", "LTC": "Ł", "DOGE": "DOGE"}
 CRYPTO = {"BTC": "bitcoin", "ETH": "ethereum", "USDT": "tether", "USDC": "usd-coin", "TON": "the-open-network",
           "SOL": "solana", "BNB": "binancecoin", "XRP": "ripple", "LTC": "litecoin", "DOGE": "dogecoin"}
 NAMES = {"GEL": "Грузинский лари", "USD": "Доллар США", "EUR": "Евро", "GBP": "Фунт стерлингов",
          "RUB": "Российский рубль", "TRY": "Турецкая лира", "UAH": "Украинская гривна", "KZT": "Казахстанский тенге",
-         "AMD": "Армянский драм", "AZN": "Азербайджанский манат", "BTC": "Bitcoin", "ETH": "Ethereum",
+         "AMD": "Армянский драм", "AZN": "Азербайджанский манат", "UZS": "Узбекский сум", "BTC": "Bitcoin", "ETH": "Ethereum",
          "USDT": "Tether", "USDC": "USD Coin", "TON": "Toncoin", "SOL": "Solana", "BNB": "BNB", "XRP": "XRP",
          "LTC": "Litecoin", "DOGE": "Dogecoin"}
 SYMBOL_TO_CODE = {v: k for k, v in SYMBOLS.items()}
@@ -29,6 +29,7 @@ _TOKENS = {
     "KZT": ("₸", r"kzt|тенге"),
     "AMD": ("֏", r"amd|драм\w*"),
     "AZN": ("₼", r"azn|манат\w*"),
+    "UZS": ("сўм", r"uzs|сўм|сум(?:ов|а|ы)?"),  # «сумма», «сумка» stay words: (?!\w) follows
     "BTC": ("₿", r"btc|бит[кг]о?[ий]н\w*|битк\w*|биток|биткаин\w*|биткой"),
     "ETH": ("Ξ", r"eth|эфир\w*|эфириум\w*|этериум\w*|ефириум\w*"),
     "USDT": ("USDT", r"usdt|тезер\w*|тезар\w*|теза[ео]р\w*|юсдт"),

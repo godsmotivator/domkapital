@@ -23,6 +23,82 @@ const S = {
 };
 
 const $ = id => document.getElementById(id);
+
+/* ---------- look: theme and colours the user picked, kept on this device ---------- */
+const LOOK_PARTS = [["button", "Кнопки и вкладки"], ["hero", "Карточка баланса"], ["piggy", "Карточка копилки"], ["cards", "Таблички и списки"]];
+const SWATCHES = [["#6a5cff", "фиолетовый"], ["#2f7bff", "синий"], ["#0fa3a3", "бирюзовый"], ["#22a355", "зелёный"], ["#ffc21a", "жёлтый"],
+  ["#ff8a1f", "оранжевый"], ["#e5484d", "красный"], ["#e8559a", "розовый"], ["#4a4f5c", "графит"]];
+const HEX = /^#[0-9a-f]{6}$/i;
+const LOOK = (() => {
+  let v = {}; try { v = JSON.parse(localStorage.getItem("look")) || {}; } catch (e) {}
+  const out = {mode: ["light", "dark"].includes(v.mode) ? v.mode : "auto"};
+  for (const [k] of LOOK_PARTS) out[k] = HEX.test(v[k]) ? v[k] : "";
+  return out;
+})();
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const toHex = c => "#" + c.map(x => Math.round(Math.max(0, Math.min(255, x))).toString(16).padStart(2, "0")).join("");
+const mix = (a, b, share) => toHex(rgb(a).map((x, i) => x + (rgb(b)[i] - x) * share));
+const alpha = (hex, a) => "rgba(" + rgb(hex).join(",") + "," + a + ")";
+const bright = hex => { const [r, g, b] = rgb(hex); return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62; };   // needs dark text
+const gradient = hex => "linear-gradient(135deg, " + mix(hex, "#ffffff", .16) + " 0%, " + hex + " 55%, " + mix(hex, "#000000", .14) + " 100%)";
+const onColor = hex => bright(hex) ? "#1b1b1f" : "#ffffff";
+
+function applyLook() {
+  const root = document.documentElement, st = root.style;
+  if (LOOK.mode === "auto") delete root.dataset.theme; else root.dataset.theme = LOOK.mode;
+  const system = tg && tg.colorScheme ? tg.colorScheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = LOOK.mode === "auto" ? system : LOOK.mode === "dark";
+  const set = (name, value) => value ? st.setProperty(name, value) : st.removeProperty(name);
+  const b = LOOK.button, h = LOOK.hero, p = LOOK.piggy, c = LOOK.cards;
+  // text of the chosen colour must stay readable on the page behind it
+  const ink = b && (bright(b) && !dark ? mix(b, "#000000", .45) : !bright(b) && dark ? mix(b, "#ffffff", .3) : b);
+  set("--brand", b && gradient(b)); set("--on-brand", b && onColor(b)); set("--accent", ink); set("--pick", ink);
+  set("--pick-soft", b && alpha(b, .18)); set("--glow", b && "0 8px 22px " + alpha(b, .35));
+  set("--hero", h && gradient(h)); set("--on-hero", h && onColor(h));
+  set("--veil", h && (bright(h) ? "rgba(0,0,0,.09)" : "rgba(255,255,255,.19)")); set("--hero-glow", h && "0 8px 22px " + alpha(h, .35));
+  set("--piggy", p && gradient(p)); set("--on-piggy", p && onColor(p)); set("--piggy-ink", p && (bright(p) ? mix(p, "#000000", .55) : p));
+  set("--piggy-veil", p && (bright(p) ? "rgba(0,0,0,.09)" : "rgba(255,255,255,.24)")); set("--piggy-glow", p && "0 8px 22px " + alpha(p, .35));
+  set("--card", c && mix(dark ? "#1c1c1f" : "#ffffff", c, dark ? .24 : .16));
+  if (tg) {   // the Telegram header around the app follows the page
+    const bg = LOOK.mode === "auto" ? "bg_color" : LOOK.mode === "dark" ? "#17171a" : "#ffffff";
+    try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (e) {}
+  }
+}
+function saveLook() { try { localStorage.setItem("look", JSON.stringify(LOOK)); } catch (e) {} applyLook(); }
+function openLook() {
+  openSheet(sh => {
+    const draw = () => {
+      sh.replaceChildren(el("div", "grab"), el("h3", "", "Оформление"), el("div", "label", "Тема"));
+      const seg = el("div", "seg");
+      for (const [k, v] of [["auto", "Как в Telegram"], ["light", "☀️ Светлая"], ["dark", "🌙 Тёмная"]]) {
+        const btn = el("button", LOOK.mode === k ? "on" : "", v); btn.type = "button";
+        btn.onclick = () => { LOOK.mode = k; haptic("tap"); saveLook(); draw(); };
+        seg.append(btn);
+      }
+      sh.append(seg);
+      for (const [part, title] of LOOK_PARTS) {
+        const box = el("div", "swatches");
+        const choose = hex => { LOOK[part] = hex; haptic("tap"); saveLook(); draw(); };
+        const std = el("button", "sw" + (!LOOK[part] ? " on" : ""), "↺"); std.type = "button"; std.setAttribute("aria-label", "стандартный"); std.onclick = () => choose("");
+        box.append(std);
+        for (const [hex, name] of SWATCHES) {
+          const sw = el("button", "sw" + (LOOK[part] === hex ? " on" : "")); sw.type = "button"; sw.setAttribute("aria-label", name);
+          sw.style.background = hex; sw.onclick = () => choose(hex); box.append(sw);
+        }
+        const custom = LOOK[part] && !SWATCHES.some(x => x[0] === LOOK[part]);
+        const own = el("label", "sw" + (custom ? " on" : ""), "🎨"), picker = input("color", LOOK[part] || "#6a5cff");
+        if (custom) own.style.background = LOOK[part];
+        picker.setAttribute("aria-label", "свой цвет"); picker.onchange = () => choose(picker.value);
+        own.append(picker); box.append(own);
+        sh.append(el("div", "label", title), box);
+      }
+      const reset = el("button", "btn ghost", "Вернуть как было"); reset.style.marginTop = "18px";
+      reset.onclick = () => { LOOK.mode = "auto"; for (const [k] of LOOK_PARTS) LOOK[k] = ""; saveLook(); draw(); };
+      sh.append(reset, el("div", "hint", "↺ — стандартный цвет, 🎨 — любой свой. Выбор запоминается на этом устройстве."));
+    };
+    draw();
+  });
+}
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -95,7 +171,8 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet()
 function closePick() { document.querySelectorAll(".pick-bg").forEach(x => x.remove()); }
 /* Russian words people type for coins whose names are English */
 const SEARCH_WORDS = {BTC: "биткоин биткойн", ETH: "эфир эфириум", USDT: "тезер юсдт", USDC: "юсдс", TON: "тон тонкоин",
-  SOL: "солана сол", BNB: "бнб бинанс", XRP: "рипл", LTC: "лайткоин", DOGE: "доге догикоин", USD: "бакс"};
+  SOL: "солана сол", BNB: "бнб бинанс", XRP: "рипл", LTC: "лайткоин", DOGE: "доге догикоин", USD: "бакс",
+  UZS: "сум сумы узбек", KZT: "тенге казах", GEL: "лари грузия", RUB: "рубль россия"};
 /* money and crypto on separate tabs; the search looks through both, so long lists need no scrolling */
 function openCurList(list, chosen, onPick) {
   closePick();
@@ -720,7 +797,7 @@ let qTimer;
 $("q").addEventListener("input", e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHistory(true); }, 300); });
 
 /* ---------- rates ---------- */
-const QUOTES = ["USD", "GEL", "EUR", "RUB", "GBP", "TRY", "UAH", "KZT", "AMD", "AZN"];
+const QUOTES = ["USD", "GEL", "EUR", "RUB", "GBP", "TRY", "UAH", "KZT", "AMD", "AZN", "UZS"];
 const price = n => Number(n).toLocaleString("ru-RU", Math.abs(n) < 1 ? {maximumSignificantDigits: 4} : {maximumFractionDigits: 2});
 /* the chosen quote currency: how many lari one unit costs and how to print it */
 function quote(board, code) {
@@ -783,8 +860,9 @@ async function loadRates(quiet) {
     const card = el("div", "card flush");
     for (const r of board.rates.filter(r => r.crypto === (tab === "crypto") && r.code !== q.code)) {
       const row = el("div", "rec"), main = el("div", "main"), right = el("div", "a");
-      main.append(el("div", "d", r.name), el("div", "m", "1 " + r.code));
-      right.style.textAlign = "right"; right.append(document.createTextNode(q.show(r.value / q.value)));
+      const lot = r.value / q.value < 0.001 ? 1000 : 1;   // «1000 сумов», not «0,00021»
+      main.append(el("div", "d", r.name), el("div", "m", lot + " " + r.code));
+      right.style.textAlign = "right"; right.append(document.createTextNode(q.show(r.value * lot / q.value)));
       if (r.change != null) {
         const ch = el("div", "m " + (r.change >= 0 ? "pos" : "neg"), (r.change >= 0 ? "▲ " : "▼ ") + fmt(Math.abs(r.change)) + "% за сутки");
         ch.style.fontSize = "12px"; right.append(ch);
@@ -810,7 +888,7 @@ function openViewPicker() {
   openSheet(async sh => {
     sh.append(el("h3", "", "Показывать суммы в"));
     sh.append(el("div", "hint", "Записи хранятся в " + S.cur + ", здесь они только пересчитываются по сегодняшнему курсу."));
-    const list = [{code: "GEL", symbol: S.cur}, ...(await ensureCurrencies()).filter(c => ["USD", "EUR", "GBP", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN"].includes(c.code))];
+    const list = [{code: "GEL", symbol: S.cur}, ...(await ensureCurrencies()).filter(c => ["USD", "EUR", "GBP", "RUB", "TRY", "UAH", "KZT", "AMD", "AZN", "UZS"].includes(c.code))];
     const box = el("div", "cats");
     for (const c of list) {
       const b = el("button", c.code === S.view.code ? "on" : ""); b.type = "button";
@@ -1233,7 +1311,9 @@ async function renderMore() {
   const ev = el("label", "row"), evbox = input("checkbox", ""); evbox.checked = st.evening;
   evbox.onchange = async () => { try { await send("POST", "/api/settings", {evening: evbox.checked}); toast(evbox.checked ? "Напоминание включено" : "Напоминание выключено"); } catch (e) { evbox.checked = !evbox.checked; toast("Не получилось сохранить"); } };
   ev.append(el("span", "", "Напоминать в 21:00, если нет записей"), evbox);
-  card.append(cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
+  const looks = el("button", "linkrow"); looks.append(el("span", "", "🎨 Оформление: тема и цвета"), el("span", "muted", "›"));
+  looks.onclick = openLook;
+  card.append(looks, cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
@@ -1267,6 +1347,8 @@ function setPage(p, target) {
   $("top").hidden = !(p === "overview" || p === "history");
   window.scrollTo(0, 0); refresh();
 }
+applyLook();
+if (tg && tg.onEvent) tg.onEvent("themeChanged", applyLook);
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => { haptic("tap"); setPage(t.dataset.page); });
 $("fab").onclick = () => { haptic("tap"); openAdd(); };
 

@@ -393,7 +393,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         code = str(body.get("currency") or "").upper()
         code = code if code in SYMBOLS and code != "GEL" else None
         try:
-            rate = round(float(body["rate"]), 6) if code and body.get("rate") else None
+            rate = round(float(body["rate"]), 10) if code and body.get("rate") else None
         except (TypeError, ValueError):
             rate = None
         if rate is not None and not (0 < rate < 1e9):
@@ -501,7 +501,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             fields["amount"] = amount
         if "rate" in body:
             try:
-                rate = round(float(body["rate"]), 6)
+                rate = round(float(body["rate"]), 10)
             except (TypeError, ValueError):
                 rate = 0
             if not (0 < rate < 1e9) or not row.currency:
@@ -831,7 +831,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         found = await rates.get(code)
         if found is None:
             return web.json_response({"error": "unavailable"}, status=503)
-        return web.json_response({"code": code, "rate": round(found[0], 4), "source": found[1]})
+        return web.json_response({"code": code, "rate": round(found[0], 10), "source": found[1]})
 
     @routes.get("/api/settings")
     async def get_settings(request: web.Request):
