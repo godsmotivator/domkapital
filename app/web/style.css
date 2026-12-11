@@ -425,3 +425,36 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .switch:checked { background: #34c759; }
 .switch:checked::after { transform: translateX(18px); }
 #page-more > .btn.ghost { margin-top: 14px; }
+
+/* «История»: kind switch, category and period on their own line, totals as tiles */
+.filters { flex-direction: column; gap: 8px; }
+.filters .fline { display: flex; gap: 8px; }
+.filters .fline select, .filters .fline button.flt { height: 44px; border-radius: 14px; border: 1px solid rgba(128, 128, 128, .14); font-size: 14px; }
+.filters .fline select { flex: 1; min-width: 0; padding: 0 12px; background: var(--card); color: var(--text); }
+.filters .fline button.flt { flex: none; padding: 0 16px; background: var(--card); color: var(--text); white-space: nowrap; font-weight: 600; }
+.filters .fline button.flt.on { background: var(--brand); color: var(--on-brand); }
+.hbar { display: grid; grid-template-columns: .7fr 1fr 1fr; gap: 8px; margin: 10px 0 0; }
+.hbar:empty { display: none; }
+.stat { min-width: 0; background: var(--card); border: 1px solid rgba(128, 128, 128, .12); border-radius: 14px; padding: 9px 11px; display: flex; flex-direction: column; gap: 3px; }
+.stat small { color: var(--hint); font-size: 12px; }
+.hbar .stat b { font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.stat b.neg { color: #e5484d; }
+.day { align-items: center; gap: 8px; margin: 20px 4px 8px; }
+.day b { font-size: 14px; color: var(--text); }
+.daysums { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.pill { padding: 3px 9px; border-radius: 11px; font-size: 12.5px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pill.neg { background: rgba(229, 72, 77, .14); color: #e5484d; }
+.pill.pos { background: rgba(48, 164, 108, .16); }
+.recdel { flex: none; display: flex; align-items: center; justify-content: center; min-width: 32px; min-height: 40px; padding: 0 0 0 6px; opacity: .55; }
+.recdel svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.recdel.sure { min-height: 0; padding: 8px 10px; opacity: 1; }
+
+/* «Курс» */
+.calchead { display: flex; align-items: center; gap: 12px; }
+.calchead .ico { width: 40px; height: 40px; border-radius: 13px; background: var(--pick-soft); display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.calchead b { font-size: 16px; }
+.calcout { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--pick-soft); }
+.calcout .calcres { margin-top: 0; font-size: 32px; font-weight: 800; }
+#page-rates > .card.flush { margin-top: 10px; }
+#page-rates .ico.coin { font-size: 20px; font-weight: 800; }
+#page-rates .ico.coin.long { font-size: 11px; }

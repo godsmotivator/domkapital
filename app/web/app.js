@@ -413,11 +413,18 @@ async function removeRecord(r) {
   } catch (e) { toast("Не получилось удалить"); }
 }
 /* a history row with its own delete button: the first tap asks, the second deletes */
+function binIcon() {
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5");
+  svg.append(path); return svg;
+}
 function delRow(r, withDate) {
-  const wrap = el("div", "recwrap"), del = el("button", "recdel", "🗑");
+  const wrap = el("div", "recwrap"), del = el("button", "recdel");
   del.type = "button"; del.setAttribute("aria-label", "Удалить запись");
   let timer = null;
-  const calm = () => { timer = null; del.textContent = "🗑"; del.classList.remove("sure"); };
+  const calm = () => { timer = null; del.replaceChildren(binIcon()); del.classList.remove("sure"); };
+  del.append(binIcon());
   del.onclick = () => {
     if (!timer) { del.textContent = "Удалить?"; del.classList.add("sure"); haptic("tap"); timer = setTimeout(calm, 3000); return; }
     clearTimeout(timer); calm(); del.disabled = true; removeRecord(r).finally(() => del.disabled = false);
@@ -814,19 +821,20 @@ function renderOverview(s, recent) {
 /* ---------- history ---------- */
 function renderFilters() {
   const f = $("filters"); f.replaceChildren();
+  const kinds = el("div", "seg");
   for (const [k, v] of [["", "Все"], ["expense", "Расходы"], ["income", "Доходы"]]) {
     const b = el("button", S.hist.kind === k ? "on" : "", v);
     b.onclick = () => { S.hist.kind = k; if (k !== "expense" && k !== "") S.hist.category = ""; renderFilters(); loadHistory(true); };
-    f.append(b);
+    kinds.append(b);
   }
-  const sel = el("select"); sel.append(new Option("Все категории", ""));
-  for (const c of [...S.cats, "Доход"]) sel.append(new Option(c, c));
+  const sel = el("select"); sel.append(new Option("🗂 Все категории", ""));
+  for (const c of [...S.cats, "Доход"]) sel.append(new Option((ICONS[c] || "") + " " + c, c));
   sel.value = S.hist.category; sel.onchange = () => { S.hist.category = sel.value; loadHistory(true); };
-  f.append(sel);
   const h = S.hist, active = [h.from, h.to, h.min, h.max].some(Boolean);
-  const tb = el("button", "flt" + (active || h.adv ? " on" : ""), "📅 Даты и сумма" + (active ? " •" : ""));
+  const tb = el("button", "flt" + (active || h.adv ? " on" : ""), "📅 Период" + (active ? " •" : ""));
   tb.onclick = () => { h.adv = !h.adv; renderFilters(); };
-  f.append(tb);
+  const line = el("div", "fline"); line.append(sel, tb);
+  f.append(kinds, line);
   renderAdv();
 }
 const shiftDay = (iso, d) => { const x = new Date(iso + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
@@ -879,24 +887,25 @@ async function loadHistory(reset, keep) {
 function renderBar() {
   const bar = $("hbar"), t = S.hist.totals; bar.replaceChildren();
   if (!t || !t.count) return;
-  const parts = [el("span", "", "Найдено: "), el("b", "", String(t.count))];
-  const add = (label, v, cls) => { if (v) { parts.push(document.createTextNode(" · " + label + " ")); const b = el("b", cls || "", money(v)); parts.push(b); } };
-  add("расходы", t.expense); add("доходы", t.income, "pos");
-  bar.append(...parts);
+  for (const [title, value, cls] of [["Записей", String(t.count), ""], ["Расходы", money(t.expense || 0), "neg"], ["Доходы", money(t.income || 0), "pos"]]) {
+    const tile = el("div", "stat"); tile.append(el("small", "", title), el("b", cls, value)); bar.append(tile);
+  }
 }
 
 function renderHistory() {
   renderBar();
   const box = $("hist"); box.replaceChildren(); const h = S.hist;
   if (!h.items.length) { box.append(el("div", "empty", h.q || h.kind || h.category || h.from || h.to || h.min || h.max ? "Ничего не найдено" : "Записей за этот период нет")); return; }
-  let day = null, card = null, sum = 0, sumEl = null;
+  let day = null, card = null, spent = 0, got = 0, sums = null;
   for (const r of h.items) {
     if (r.date !== day) {
-      day = r.date; sum = 0;
-      const head = el("div", "day"); sumEl = el("span", "", ""); head.append(el("span", "", dayTitle(day)), sumEl);
+      day = r.date; spent = got = 0;
+      const head = el("div", "day"); sums = el("span", "daysums"); head.append(el("b", "", dayTitle(day)), sums);
       card = el("div", "card flush"); box.append(head, card);
     }
-    if (r.kind === "expense") { sum += r.amount; sumEl.textContent = "расходы " + money(sum); }
+    if (r.kind === "expense") spent += r.amount;
+    if (r.kind === "income") got += r.amount;
+    sums.replaceChildren(...[spent ? el("span", "pill neg", "−" + money(spent)) : null, got ? el("span", "pill pos", "+" + money(got)) : null].filter(Boolean));
     card.append(delRow(r, false));
   }
   if (h.more) { const m = el("button", "more", "Показать ещё"); m.onclick = () => loadHistory(false); box.append(m); }
@@ -946,7 +955,9 @@ function calcCard(board) {
   swap.onclick = () => { haptic("tap"); [from.value, to.value] = [to.value, from.value]; count(); };
   amount.oninput = count; from.onchange = to.onchange = count;
   const pair = el("div", "calcpair"); pair.append(from, swap, to);
-  card.append(el("div", "d", "🧮 Калькулятор"), amount, pair, result, one);
+  const out = el("div", "calcout"); out.append(result, one);
+  const head = el("div", "calchead"), ico = el("span", "ico", "🧮"); head.append(ico, el("b", "", "Калькулятор"));
+  card.append(head, amount, pair, out);
   count(); return card;
 }
 async function loadRates(quiet) {
@@ -965,23 +976,27 @@ async function loadRates(quiet) {
       b.onclick = () => { S.rateTab = k; refresh(); };
       seg.append(b);
     }
-    const bell = el("button", "btn ghost bell", "🔔 Сигналы по курсу"); bell.onclick = () => openAlerts(board);
-    root.append(calcCard(board), bell, seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
+    const bell = el("div", "card flush");
+    bell.append(linkSet("🔔", "#f59e0b", "Сигналы по курсу", "Напишу, когда цена дойдёт", () => openAlerts(board)));
+    root.append(calcCard(board), bell, el("div", "label", "Курсы"), seg, quoteChips(board, q.code, code => pickQuote(tab, code)));
     const card = el("div", "card flush");
     for (const r of board.rates.filter(r => r.crypto === (tab === "crypto") && r.code !== q.code)) {
       const row = el("div", "rec"), main = el("div", "main"), right = el("div", "a");
       const lot = r.value / q.value < 0.001 ? 1000 : 1;   // «1000 сумов», not «0,00021»
-      main.append(el("div", "d", r.name), el("div", "m", lot + " " + r.code));
+      main.append(el("div", "d", r.name), el("div", "m", "за " + lot + " " + r.code));
       right.style.textAlign = "right"; right.append(document.createTextNode(q.show(r.value * lot / q.value)));
       if (r.change != null) {
         const ch = el("div", "m " + (r.change >= 0 ? "pos" : "neg"), (r.change >= 0 ? "▲ " : "▼ ") + plain(Math.abs(r.change)) + "% за сутки");
         ch.style.fontSize = "12px"; right.append(ch);
       }
-      row.append(el("div", "ico", r.crypto ? "🪙" : r.symbol), main, right); card.append(row);
+      const ico = el("div", "ico coin" + (r.symbol.length > 1 ? " long" : ""), r.symbol);
+      const tint = PALETTE[board.rates.indexOf(r) % PALETTE.length];
+      ico.style.background = tint + "2e"; ico.style.color = tint;
+      row.append(ico, main, right); card.append(row);
       row.onclick = () => openAlerts(board, r.code);   // tap a currency to be told about its price
     }
     if (!card.children.length) card.append(el("div", "empty", "Курсы сейчас недоступны, попробуйте чуть позже."));
-    root.append(card, el("div", "hint", tab === "crypto" ? "Курсы CoinGecko, обновляются раз в 10 минут." : "Официальный курс Нацбанка Грузии; в других валютах пересчитан через лари."));
+    root.append(card, el("div", "hint", "Нажмите на валюту, чтобы поставить сигнал. " + (tab === "crypto" ? "Курсы CoinGecko, обновляются раз в 10 минут." : "Официальный курс Нацбанка Грузии; в других валютах пересчитан через лари.")));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
 }
 
