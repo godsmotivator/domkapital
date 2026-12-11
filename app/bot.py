@@ -15,10 +15,10 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, ChatMemberUpdated, 
                            MenuButtonWebApp, Message, WebAppInfo)
 from aiohttp import web
 
-from . import alerts, ask, bills, debts, shopchat, shopping
+from . import alerts, ask, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
 from .api import make_app
-from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
+from .categories import UNSAVINGS, ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
 from .config import Settings, load_settings
 from .db import Database
@@ -229,6 +229,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
+        special = extras.parse(normalize_numbers(text))
+        if special:
+            await do_extra(msg, special)
+            return
         alert = alerts.parse(normalize_numbers(text), "GEL")
         if alert:
             await add_alert(msg, *alert)
@@ -275,6 +279,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             await msg.answer("Не нашёл сумм. Пример: «кофе 8», «такси 12 и продукты 64», «+50000 зарплата».")
             return
         items = apply_custom(items, custom)
+        trip = await db.trip(acc())
+        if trip and not repeat and any(e.kind == "expense" for e in items):
+            items = extras.apply_trip(items, trip, text)
+            tags = extras.add_tag(tags, extras.trip_tag(trip["name"]))
         if repeat:
             await add_rules(msg, repeat[0], repeat[1], items, tags, note)
         else:
@@ -311,6 +319,56 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         await cb.answer("Отметил" if ok else "Этого уже нет в списке")
         await follow(cb.bot, acc(), cb.message.chat.id, cb.message.message_id)
         await shopchat.sync(db, cb.bot, acc())
+
+    async def do_extra(msg: Message, what: tuple) -> None:
+        uid, kind = acc(), what[0]
+        if kind == "envelope_new":
+            _, name, target = what
+            if await db.add_envelope(uid, name, target) is None:
+                await msg.answer("Такой конверт уже есть или их слишком много.")
+                return
+            goal = f", цель {money(target)}" if target else ""
+            await msg.answer(f"✉️ Создал конверт «{name}»{goal}. Пополнить: «в конверт {name} 100».")
+        elif kind == "envelope_move":
+            _, name, amount, put = what
+            rows = await db.envelopes(uid)
+            env = next((r for r in rows if r["name"].casefold() == name.casefold()), None)
+            if not env or amount <= 0:
+                have = ", ".join(r["name"] for r in rows) or "пока ни одного"
+                await msg.answer(f"Не нашёл конверт «{name}». Есть: {have}. Создать: «новый конверт {name} 1000».")
+                return
+            if not put and amount > env["saved"]:
+                await msg.answer(f"В конверте «{env['name']}» только {money(env['saved'])}.")
+                return
+            rec_id = await db.add(uid, amount, f"{'в конверт' if put else 'из конверта'}: {env['name']}",
+                                  SAVINGS if put else UNSAVINGS, None, "saving" if put else "unsave", envelope=env["id"])
+            now = env["saved"] + (amount if put else -amount)
+            of = f" из {money(env['target'])}" if env["target"] else ""
+            await msg.answer(f"✉️ {env['name']}: {money(now)}{of}.", reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="↩️ Отменить", callback_data=f"del:{rec_id}")]]))
+        elif kind == "trip_start":
+            _, name, code = what
+            name = name[:1].upper() + name[1:]
+            await db.set_trip(uid, name, code, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            await msg.answer(f"✈️ Поездка «{name}» началась. Суммы без валюты теперь считаю как {code}. "
+                             "Если платите в лари, напишите «лари». Вернётесь — «конец поездки».")
+        elif kind in ("trip_end", "trip_status"):
+            trip = await db.trip(uid)
+            if not trip:
+                await msg.answer("Сейчас поездки нет. Начать: «поездка Ташкент сум».")
+                return
+            report = extras.trip_report(trip, await extras.trip_totals(db, uid, trip), money,
+                                        lambda v: money(v, trip["code"]))
+            if kind == "trip_end":
+                await db.set_trip(uid, None)
+                report += chr(10) + "Поездка закончена, суммы снова в лари."
+            await msg.answer(report)
+        elif kind == "event":
+            _, name, day, month = what
+            if await db.add_event(uid, name, day, month) is None:
+                await msg.answer("Дат уже слишком много, уберите лишние в приложении.")
+                return
+            await msg.answer(f"🎁 Запомнил: {name}, {day:02d}.{month:02d}. Напомню за неделю и в сам день.")
 
     async def reply_question(msg: Message, text: str) -> None:
         uid = acc()

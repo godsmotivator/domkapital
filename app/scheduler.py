@@ -17,6 +17,7 @@ from .security import daily_backup
 from .config import Settings
 from .db import Database
 from .digest import due_digests, due_evenings
+from .extras import due_events
 from .recurring import run_due
 
 log = logging.getLogger(__name__)
@@ -65,6 +66,9 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
     for user_id, alert_id, text in await alerts.due(db, rates):
         if await _send(bot, access, user_id, text):
             await db.delete_alert(user_id, alert_id)
+    for user_id, key, text in await due_events(db, settings, moment):
+        if await _send(bot, access, user_id, text):
+            await db.mark_noticed(user_id, key)
     await offsite_backups(bot, db, settings, moment)
     for user_id, key in await due_evenings(db, settings, moment):
         kb = InlineKeyboardMarkup(inline_keyboard=[[

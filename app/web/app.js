@@ -401,7 +401,7 @@ async function removeRecord(r) {
     if (r.kind === "adjust") return toast("Сверка удалена");
     toast("Удалено", "Отменить", async () => {
       await send("POST", "/api/records", {amount: r.currency ? r.orig_amount : r.amount, currency: r.currency,
-        rate: r.rate, usd_rate: r.usd_rate, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
+        rate: r.rate, usd_rate: r.usd_rate, envelope: r.envelope, description: r.description, category: r.category, kind: r.kind, date: r.date, time: r.time, tags: r.tags, note: r.note}).catch(() => toast("Не удалось вернуть"));
       refresh(true);
     });
   } catch (e) { toast("Не получилось удалить"); }
@@ -541,6 +541,7 @@ function formMode(box, presetKind) {
     try { const r = await api("/api/rate?code=" + curSel.value); rate.placeholder = plain(r.rate) + " · " + r.source; }
     catch (e) { rate.placeholder = "введите курс"; }
   };
+  if (S.trip && kind === "expense") { curSel.value = S.trip.code; curSel.onchange(); }
   const setKind = k => {
     kind = k; Object.entries(kb).forEach(([x, b]) => b.classList.toggle("on", x === k));
     catBox.hidden = k !== "expense"; desc.placeholder = k === "expense" ? "Например: кофе" : "Необязательно";
@@ -743,6 +744,11 @@ function renderOverview(s, recent) {
     acts.append(check, shop); hero.append(acts);
   }
   root.append(hero);
+  if (s.trip) {
+    const bar = el("button", "card tripbar"); bar.type = "button"; bar.onclick = openTrip;
+    bar.append(el("span", "", tripTitle(s.trip)), el("b", "", money(s.trip.spent)));
+    root.append(bar);
+  }
 
   if (s.bills_due && s.bills_due.length) {
     root.append(el("div", "label", "Пора оплатить"));
@@ -989,6 +995,9 @@ const HELP = [
     "Список без цен, в столбик или через запятую, добавится сам."],
   ["⚖️ Сверить баланс", ["на руках 11", "наличные 40, карта 25"]],
   ["🐷 Копилка", ["в копилку 100", "в копилку 0.01 btc", "из копилки 50"]],
+  ["✉️ Конверты", ["новый конверт отпуск 2000", "в конверт отпуск 100", "из конверта отпуск 50"]],
+  ["✈️ Поездка", ["поездка Ташкент сум", "поездка", "конец поездки"], "В поездке суммы без валюты считаются в местных деньгах."],
+  ["🎁 Даты", ["день рождения мамы 18 декабря", "праздник годовщина 12.05"], "Напомню за неделю и в сам день."],
   ["🤝 Долги", ["дал в долг Гиоргию 100 до пятницы", "занял у Нино 200", "Гиоргий вернул 40"]],
   ["📅 Оплаты и повторы", ["оплатить интернет 50 до 15 числа", "каждый месяц 5 числа аренда 1200"]],
   ["🔔 Сигналы по курсу", ["напиши, когда доллар поднимется выше 2,70", "сообщи, когда SOL будет выше 70"]],
@@ -1204,7 +1213,7 @@ function openBill(b, after) {
 }
 function billsSwitch() {
   const seg = el("div", "seg billseg");
-  for (const [k, v] of [["bills", "Оплаты"], ["debts", "Долги"]]) {
+  for (const [k, v] of [["bills", "Оплаты"], ["debts", "Долги"], ["events", "Даты"]]) {
     const b = el("button", (S.billsTab || "bills") === k ? "on" : "", v);
     b.onclick = () => { S.billsTab = k; S.lastKey = null; loadBills(); };
     seg.append(b);
@@ -1286,6 +1295,7 @@ async function loadBills(quiet) {
   try {
     await ensureCategories();
     if (S.billsTab === "debts") return await loadDebts(quiet);
+    if (S.billsTab === "events") return await loadEvents(quiet);
     const r = await api("/api/bills");
     S.cur = r.currency;
     const key = "bills|" + JSON.stringify(r);
@@ -1312,10 +1322,10 @@ async function ensureCategories() {
 /* ---------- piggy bank ---------- */
 async function loadPiggy(quiet) {
   try {
-    const [sum, rec, board] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100"),
-      api("/api/rates").catch(() => null)]);
+    const [sum, rec, board, env] = await Promise.all([api("/api/piggy"), api("/api/records?kind=saving&period=all&limit=100"),
+      api("/api/rates").catch(() => null), api("/api/envelopes")]);
     S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
-    const key = "piggy|" + S.rateIn.crypto + JSON.stringify([sum, rec, board]);
+    const key = "piggy|" + S.rateIn.crypto + JSON.stringify([sum, rec, board, env]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;
     const root = $("page-piggy"); root.replaceChildren();
@@ -1326,6 +1336,7 @@ async function loadPiggy(quiet) {
     put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");
     acts.append(put, take); hero.append(acts); root.append(hero);
     root.append(goalCard(sum.goal));
+    envelopeBlock(root, env.envelopes);
     const foreign = sum.holdings.filter(h => h.code !== "GEL");
     if (foreign.length) {
       root.append(el("div", "label", "Состав и курсы"));
@@ -1359,6 +1370,129 @@ async function loadPiggy(quiet) {
     root.append(card);
     if (rec.has_more) root.append(el("div", "hint", "Показаны последние 100 операций."));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
+}
+
+/* envelopes: named parts of the piggy bank */
+function envelopeBlock(root, list) {
+  root.append(el("div", "label", "Конверты"));
+  if (list.length) {
+    const card = el("div", "card flush");
+    for (const v of list) {
+      const row = el("button", "lim"); row.type = "button"; row.onclick = () => openEnvelope(v);
+      const top = el("div", "top2");
+      top.append(el("span", "", "✉️ " + v.name), el("span", "", v.target ? money(v.saved) + " из " + money(v.target) : money(v.saved)));
+      row.append(top);
+      if (v.target) {
+        const tr = el("div", "track"), f = el("div", "fill"); f.style.width = Math.min(100, v.saved / v.target * 100) + "%";
+        tr.append(f); row.append(tr, el("div", "note", v.saved >= v.target ? "Собрано 🎉" : "Осталось " + money(v.target - v.saved)));
+      }
+      card.append(row);
+    }
+    root.append(card);
+  }
+  const add = el("button", "btn ghost", "＋ Новый конверт"); add.style.marginTop = "8px"; add.onclick = () => openEnvelope(null);
+  root.append(add);
+}
+function openEnvelope(v) {
+  openSheet(sh => {
+    if (!v) {
+      sh.append(el("h3", "", "Новый конверт"));
+      const name = input("text", "", {maxLength: 30, placeholder: "Отпуск, телефон, подарок"});
+      const target = input("text", "", {inputMode: "decimal", placeholder: "можно пропустить"});
+      const save = el("button", "btn", "Создать");
+      save.onclick = async () => {
+        const t = target.value.trim() ? num(target.value) : 0;
+        if (!name.value.trim()) return toast("Напишите название");
+        if (!(t >= 0)) return toast("Цель не похожа на число");
+        try { await send("POST", "/api/envelopes", {name: name.value, target: t}); haptic("success"); closeSheet(); refresh(true); }
+        catch (e) { toast(e.message === "exists" ? "Такой конверт уже есть" : "Не получилось"); }
+      };
+      sh.append(field("Название", name), field("Сколько нужно, " + S.cur, target), save); return;
+    }
+    sh.append(el("h3", "", "✉️ " + v.name), el("div", "hint", "Сейчас в конверте: " + money(v.saved) + (v.target ? " из " + money(v.target) : "")));
+    const amount = input("text", "", {inputMode: "decimal", placeholder: "0"});
+    const move = async put => {
+      if (!(num(amount.value) > 0)) return toast("Введите сумму больше нуля");
+      try { await send("POST", "/api/envelopes/" + v.id + "/move", {amount: num(amount.value), put}); haptic("success"); closeSheet(); refresh(true); }
+      catch (e) { toast(e.message === "not_enough" ? "В конверте столько нет" : "Не получилось"); }
+    };
+    const put = el("button", "btn", "＋ Положить"), take = el("button", "btn ghost", "− Достать");
+    put.onclick = () => move(true); take.onclick = () => move(false);
+    const del = el("button", "btn danger", "Убрать конверт (деньги останутся в копилке)");
+    del.onclick = async () => { try { await send("DELETE", "/api/envelopes/" + v.id); closeSheet(); refresh(true); } catch (e) { toast("Не получилось"); } };
+    sh.append(field("Сумма, " + S.cur, amount, "big"), put, take, del);
+  });
+}
+
+/* ---------- trip mode ---------- */
+const tripTitle = t => "✈️ " + t.name + " · " + t.symbol;
+function openTrip() {
+  openSheet(sh => {
+    const t = S.trip;
+    if (t) {
+      sh.append(el("h3", "", tripTitle(t)),
+        el("div", "hint", "Дней: " + t.days + " · трат: " + t.count + " · всего " + money(t.spent) + (t.local ? " (" + fmt(t.local) + " " + t.symbol + ")" : "")));
+      if (t.categories.length) {
+        const card = el("div", "card flush");
+        for (const [name, v] of t.categories) { const row = el("div", "row"); row.append(el("span", "", (ICONS[name] || "") + " " + name), el("span", "", money(v))); card.append(row); }
+        sh.append(card);
+      }
+      const stop = el("button", "btn", "Закончить поездку"); stop.style.marginTop = "12px";
+      stop.onclick = async () => { try { await send("DELETE", "/api/trip"); S.trip = null; closeSheet(); toast("Поездка закончена"); refresh(); } catch (e) { toast("Не получилось"); } };
+      sh.append(stop, el("div", "hint", "Пока идёт поездка, траты без указанной валюты считаются в " + t.symbol + ". Траты поездки помечаются меткой."));
+      return;
+    }
+    sh.append(el("h3", "", "✈️ Режим поездки"), el("div", "hint", "Выберите страну или город и местные деньги. Дальше пишите «обед 50000», и бот сам пересчитает в " + S.cur + "."));
+    const name = input("text", "", {maxLength: 30, placeholder: "Например: Ташкент"});
+    const cur = curPicker("UZS");
+    const go = el("button", "btn", "Поехали");
+    go.onclick = async () => {
+      if (!name.value.trim()) return toast("Напишите, куда едете");
+      if (cur.value === "GEL") return toast("Выберите местную валюту");
+      try { await send("POST", "/api/trip", {name: name.value, code: cur.value}); haptic("success"); closeSheet(); toast("Хорошей поездки!"); setPage("overview"); }
+      catch (e) { toast("Не получилось"); }
+    };
+    sh.append(field("Куда", name), field("Местная валюта", cur), go);
+  });
+}
+
+/* ---------- dates to remember ---------- */
+async function loadEvents(quiet) {
+  const r = await api("/api/events");
+  const key = "events|" + JSON.stringify(r);
+  if (quiet && key === S.lastKey) return;
+  S.lastKey = key;
+  const root = $("page-bills"); root.replaceChildren(billsSwitch());
+  const add = el("button", "btn", "＋ Добавить дату"); add.onclick = openEvent;
+  root.append(add);
+  const card = el("div", "card flush"); card.style.marginTop = "12px";
+  for (const e of r.events) {
+    const row = el("div", "rec"), main = el("div", "main");
+    main.append(el("div", "d", e.name), el("div", "m" + (e.days_left <= 7 ? " soon" : ""),
+      niceDate(e.date) + " · " + (e.days_left === 0 ? "сегодня" : e.days_left === 1 ? "завтра" : "через " + e.days_left + " дн.")));
+    main.firstChild.style.textTransform = "none";
+    const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Убрать");
+    del.onclick = async () => { try { await send("DELETE", "/api/events/" + e.id); refresh(true); } catch (x) { toast("Не получилось"); } };
+    row.append(el("div", "ico", "🎁"), main, del); card.append(row);
+  }
+  if (!r.events.length) card.append(el("div", "empty", "Добавьте дни рождения и праздники."));
+  root.append(card, el("div", "hint", "Бот напомнит за неделю и в сам день и подскажет, сколько обычно уходит на подарки."));
+}
+function openEvent() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Новая дата"));
+    const name = input("text", "", {maxLength: 60, placeholder: "День рождения мамы"});
+    const when = input("date", S.today || new Date().toISOString().slice(0, 10));
+    const save = el("button", "btn", "Запомнить");
+    save.onclick = async () => {
+      if (!name.value.trim()) return toast("Напишите, что за дата");
+      if (!when.value) return toast("Выберите день");
+      const [, month, day] = when.value.split("-").map(Number);
+      try { await send("POST", "/api/events", {name: name.value, day, month}); haptic("success"); closeSheet(); refresh(true); }
+      catch (e) { toast("Не получилось"); }
+    };
+    sh.append(field("Что отмечаем", name), field("Когда (повторяется каждый год)", when), save);
+  });
 }
 
 function goalCard(g) {
@@ -1512,7 +1646,9 @@ async function renderMore() {
   looks.onclick = openLook;
   const memo = el("button", "linkrow"); memo.append(el("span", "", "❓ Что умеет бот"), el("span", "muted", "›"));
   memo.onclick = openHelp;
-  card.append(memo, looks, cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
+  const tripRow = el("button", "linkrow"); tripRow.append(el("span", "", "✈️ Режим поездки"), el("span", "muted", S.trip ? S.trip.name + " ›" : "›"));
+  tripRow.onclick = openTrip;
+  card.append(memo, looks, tripRow, cats, r1, r2, vrow, lim, rec, dg, ev); root.append(card);
   root.append(el("div", "label", "Данные"));
   const exp = el("button", "btn ghost", "📤 Отправить CSV в чат");
   exp.onclick = async () => { exp.disabled = true; try { await send("POST", "/api/export"); toast("Файл отправлен в чат с ботом"); } catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; } };
@@ -1558,7 +1694,7 @@ async function loadSummary(quiet) {
       api("/api/summary?period=" + S.period + "&back=" + S.back),
       wantRecent ? api("/api/records?period=all&limit=5") : Promise.resolve(null),
     ]);
-    S.sum = sum; S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
+    S.sum = sum; S.trip = sum.trip; S.cur = sum.currency; S.cats = sum.all_categories; S.today = sum.today; applyCustom(sum.custom_categories);
     const key = S.page + "|" + JSON.stringify([sum, rec]);
     if (quiet && key === S.lastKey) return;
     S.lastKey = key;

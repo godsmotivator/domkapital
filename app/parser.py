@@ -139,6 +139,13 @@ def normalize_speech(text: str) -> str:
     return _SPOKEN_FRACTION.sub(lambda m: f"{m[1]}.{m[2]}", normalize_numbers(text))
 
 
+def to_float_safe(raw: str) -> float:
+    try:
+        return float(raw.replace(" ", "").replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
 def normalize_numbers(text: str) -> str:
     text = _words_to_digits(text)
     for rx, mult in _MULT:

@@ -2,7 +2,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from app import alerts, ask, bills, debts, shopping
+from app import alerts, ask, bills, debts, extras, shopping
 from app.parser import normalize_numbers, parse_simple
 from app.reconcile import parse_actual
 from app.recurring import parse_command
@@ -26,6 +26,8 @@ def test_memo_examples_are_understood():
     assert all(debts.parse_debt(normalize_numbers(t), today) for t in loans[:2])
     plan, repeat = examples("Оплаты и повторы")
     assert bills.parse_bill(plan, today) and parse_command(repeat)
+    assert all(extras.parse(t) for t in examples("Конверты") + examples("Поездка") + examples("Даты"))
     for text in examples("Траты и доходы") + examples("Копилка"):
+        assert extras.parse(text) is None, text
         assert not alerts.parse(text) and shopping.parse(text) is None and not ask.is_question(text), text
         assert parse_simple(text), text

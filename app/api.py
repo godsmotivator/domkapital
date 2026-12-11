@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
 
-from . import alerts, bills, debts, shopchat, shopping
+from . import alerts, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
 from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
@@ -207,7 +207,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         return {"id": r.id, "amount": r.amount, "description": r.description, "category": r.category,
                 "kind": r.kind, "date": local.strftime("%Y-%m-%d"), "time": local.strftime("%H:%M"),
                 "currency": r.currency, "orig_amount": r.orig_amount, "rate": r.rate, "tags": r.tags, "note": r.note,
-                "usd_rate": r.usd_rate, "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
+                "usd_rate": r.usd_rate, "envelope": r.envelope, "symbol": SYMBOLS.get(r.currency, r.currency) if r.currency else None}
 
     def int_param(request: web.Request, name: str, default: int, lo: int, hi: int) -> int:
         try:
@@ -301,6 +301,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "bills_due": [b for b in await bills.view(db, rates, settings.timezone, uid) if b["days_left"] <= 7],
             "balance": await db.balance(uid, until), "custom_categories": await db.categories(uid),
             "shop_left": sum(not i["done"] for i in await db.shop_list(uid)),
+            "trip": await trip_view(uid),
             "avg_per_day": avg, "forecast": forecast, "series": series,
             "categories": [{"name": c, "amount": s, "count": n, "share": (s / expense if expense else 0)}
                            for c, s, n in rows],
@@ -378,6 +379,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                     return web.json_response({"error": "no_rate"}, status=422)
                 await run_due(db, rates, settings.timezone, user_id=uid)
                 return web.json_response({"added": len(items), "repeat": True})
+            trip = await db.trip(uid)
+            if trip and any(e.kind == "expense" for e in items):
+                items = extras.apply_trip(items, trip, str(body.get("text", "")))
+                tags = extras.add_tag(tags, extras.trip_tag(trip["name"]))
             converted = [await convert(e, rates) for e in items]
             if any(c is None for c in converted):
                 return web.json_response({"error": "no_rate"}, status=422)
@@ -405,6 +410,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if rate is not None and not (0 < rate < 1e9):
             return web.json_response({"error": "bad_rate"}, status=400)
         from .parser import Expense
+        trip = await db.trip(uid) if kind == "expense" else None
         conv = await convert(Expense(amount, description, category, kind, 0, code, rate), rates)
         if conv is None:
             return web.json_response({"error": "no_rate"}, status=422)
@@ -419,8 +425,11 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if usd_rate is not None and not (0 < usd_rate < 1e6):
             usd_rate = None
         rec_id = await db.add(uid, conv.amount, description or default_desc, category, when, kind,
-                              conv.currency, conv.orig_amount, conv.rate, tags=normalize_tags(body.get("tags")),
-                              note=str(body.get("note") or "").strip()[:200], usd_rate=usd_rate)
+                              conv.currency, conv.orig_amount, conv.rate,
+                              tags=extras.add_tag(normalize_tags(body.get("tags")), extras.trip_tag(trip["name"])) if trip
+                              else normalize_tags(body.get("tags")),
+                              note=str(body.get("note") or "").strip()[:200], usd_rate=usd_rate,
+                              envelope=await own_envelope(uid, body.get("envelope")) if kind in ("saving", "unsave") else None)
         if body.get("repeat") in ("week", "month"):
             await rule_from_record(db, settings.timezone, uid, rec_id, body["repeat"])
         return web.json_response({"added": 1})
@@ -806,6 +815,109 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if removed and amount:   # only the request that really took the items off writes the expense
             await db.add(uid, amount, ("покупки: " + ", ".join(names))[:100], "Продукты")
         return web.json_response({"removed": removed, "recorded": bool(removed and amount)})
+
+    # ---- envelopes, trips and dates -------------------------------------------
+    async def trip_view(uid: int) -> dict | None:
+        trip = await db.trip(uid)
+        if not trip:
+            return None
+        totals = await extras.trip_totals(db, uid, trip)
+        return {"name": trip["name"], "code": trip["code"], "symbol": SYMBOLS.get(trip["code"], trip["code"]),
+                **{k: totals[k] for k in ("spent", "local", "count", "days", "categories")}}
+
+    async def own_envelope(uid: int, value) -> int | None:
+        return next((r["id"] for r in await db.envelopes(uid) if r["id"] == value), None) if value else None
+
+    async def body_of(request: web.Request) -> dict:
+        try:
+            data = await request.json()
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def sum_of(value) -> float | None:
+        try:
+            number = round(float(value), 2)
+        except (TypeError, ValueError):
+            return None
+        return number if 0 <= number < 1e12 else None
+
+    def clean_name(value, size: int) -> str:
+        return " ".join(str(value or "").split())[:size]
+
+    @routes.get("/api/envelopes")
+    async def envelope_list(request: web.Request):
+        return web.json_response({"envelopes": await db.envelopes(request["uid"]), "currency": settings.currency})
+
+    @routes.post("/api/envelopes")
+    async def envelope_add(request: web.Request):
+        body = await body_of(request)
+        name, target = clean_name(body.get("name"), 30), sum_of(body.get("target") or 0)
+        if not name or target is None:
+            return web.json_response({"error": "bad_request"}, status=400)
+        env_id = await db.add_envelope(request["uid"], name, target)
+        if env_id is None:
+            return web.json_response({"error": "exists"}, status=409)
+        return web.json_response({"id": env_id})
+
+    @routes.post("/api/envelopes/{eid}/move")
+    async def envelope_move(request: web.Request):
+        uid, body = request["uid"], await body_of(request)
+        eid, amount, put = as_id(request.match_info["eid"]), sum_of(body.get("amount")), bool(body.get("put"))
+        env = next((r for r in await db.envelopes(uid) if r["id"] == eid), None)
+        if not env or not amount:
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not put and amount > env["saved"]:
+            return web.json_response({"error": "not_enough"}, status=409)
+        await db.add(uid, amount, f"{'в конверт' if put else 'из конверта'}: {env['name']}",
+                     SAVINGS if put else UNSAVINGS, None, "saving" if put else "unsave", envelope=env["id"])
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/envelopes/{eid}")
+    async def envelope_remove(request: web.Request):
+        eid = as_id(request.match_info["eid"])
+        ok = eid is not None and await db.delete_envelope(request["uid"], eid)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
+
+    @routes.post("/api/trip")
+    async def trip_start(request: web.Request):
+        body = await body_of(request)
+        name, code = clean_name(body.get("name"), 30), str(body.get("code") or "").upper()
+        if not name or code not in SYMBOLS or code == "GEL":
+            return web.json_response({"error": "bad_request"}, status=400)
+        await db.set_trip(request["uid"], name, code, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        return web.json_response({"ok": True})
+
+    @routes.delete("/api/trip")
+    async def trip_stop(request: web.Request):
+        await db.set_trip(request["uid"], None)
+        return web.json_response({"ok": True})
+
+    @routes.get("/api/events")
+    async def event_list(request: web.Request):
+        today = datetime.now(await user_tz(db, settings.timezone, request["uid"])).date()
+        return web.json_response({"events": extras.event_view(await db.list_events(request["uid"]), today)})
+
+    @routes.post("/api/events")
+    async def event_add(request: web.Request):
+        body = await body_of(request)
+        name = clean_name(body.get("name"), 60)
+        try:
+            day, month = int(body["day"]), int(body["month"])
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "bad_request"}, status=400)
+        if not name or not extras.valid_date(day, month):
+            return web.json_response({"error": "bad_request"}, status=400)
+        event_id = await db.add_event(request["uid"], name, day, month)
+        if event_id is None:
+            return web.json_response({"error": "too_many"}, status=409)
+        return web.json_response({"id": event_id})
+
+    @routes.delete("/api/events/{vid}")
+    async def event_remove(request: web.Request):
+        vid = as_id(request.match_info["vid"])
+        ok = vid is not None and await db.delete_event(request["uid"], vid)
+        return web.json_response({"deleted": bool(ok)}, status=200 if ok else 404)
 
     # ---- rate alerts ----------------------------------------------------------
     @routes.get("/api/alerts")

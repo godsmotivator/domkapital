@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS alerts (
     direction TEXT NOT NULL,
     price REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS envelopes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    target REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    month INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS members (
     user_id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL,
@@ -175,12 +188,13 @@ class Row:
     tags: str = ""                   # space separated, lowercase
     note: str = ""
     usd_rate: float | None = None   # piggy bank moves: base currency per 1 dollar on that day
+    envelope: int | None = None     # piggy bank moves: which envelope
 
 
 _COLS = ("id, amount, description, category, created_at, kind, currency, orig_amount, rate, "
-         "COALESCE(tags,''), COALESCE(note,''), usd_rate")
+         "COALESCE(tags,''), COALESCE(note,''), usd_rate, envelope")
 # everything a record consists of (what clearing moves to the trash and restore brings back)
-_DATA = "user_id, amount, description, category, created_at, kind, currency, orig_amount, rate, tags, note, usd_rate"
+_DATA = "user_id, amount, description, category, created_at, kind, currency, orig_amount, rate, tags, note, usd_rate, envelope"
 
 
 class Database:
@@ -204,7 +218,10 @@ class Database:
                 await self._conn.execute(f"ALTER TABLE expenses ADD COLUMN {col} {typ}")
         for table, col, typ in (("expenses", "tags", "TEXT"), ("expenses", "note", "TEXT"), ("trash", "tags", "TEXT"),
                                 ("trash", "note", "TEXT"), ("expenses", "usd_rate", "REAL"),
-                                ("trash", "usd_rate", "REAL"), ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
+                                ("trash", "usd_rate", "REAL"), ("expenses", "envelope", "INTEGER"),
+                                ("trash", "envelope", "INTEGER"), ("user_settings", "trip_name", "TEXT"),
+                                ("user_settings", "trip_code", "TEXT"), ("user_settings", "trip_since", "TEXT"),
+                                ("user_settings", "digest", "INTEGER NOT NULL DEFAULT 1"),
                                 ("user_settings", "last_digest", "TEXT"),
                                 ("user_settings", "evening", "INTEGER NOT NULL DEFAULT 1")):
             cur = await self._conn.execute(f"PRAGMA table_info({table})")
@@ -229,14 +246,14 @@ class Database:
     async def add(self, user_id: int, amount: float, description: str, category: str,
                   when: datetime | None = None, kind: str = "expense", currency: str | None = None,
                   orig_amount: float | None = None, rate: float | None = None, tags: str = "", note: str = "",
-                  usd_rate: float | None = None) -> int:
+                  usd_rate: float | None = None, envelope: int | None = None) -> int:
         if usd_rate is None and kind in ("saving", "unsave"):
             usd_rate = rate if currency == "USD" and rate else await self._usd_today()
         when = when or datetime.now(timezone.utc)
         cur = await self.conn.execute(
-            f"INSERT INTO expenses({_DATA}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            f"INSERT INTO expenses({_DATA}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user_id, amount, description, category, when.astimezone(timezone.utc).isoformat(timespec="seconds"), kind,
-             currency, orig_amount, rate, tags, note, usd_rate),
+             currency, orig_amount, rate, tags, note, usd_rate, envelope),
         )
         await self.conn.commit()
         return cur.lastrowid
@@ -726,6 +743,77 @@ class Database:
             "WHERE user_id=? AND created_at>=? AND created_at<? ORDER BY created_at, id", (user_id, since, until))
         names = ("amount", "description", "category", "kind", "created_at")
         return [dict(zip(names, r)) for r in await cur.fetchall()]
+
+    # --- envelopes: named parts of the piggy bank; what is in one is counted from its records
+    async def envelopes(self, user_id: int) -> list[dict]:
+        cur = await self.conn.execute(
+            "SELECT v.id, v.name, v.target, COALESCE(SUM(CASE e.kind WHEN 'saving' THEN e.amount "
+            "WHEN 'unsave' THEN -e.amount END), 0) FROM envelopes v "
+            "LEFT JOIN expenses e ON e.envelope=v.id AND e.user_id=v.user_id WHERE v.user_id=? GROUP BY v.id ORDER BY v.id",
+            (user_id,))
+        return [{"id": i, "name": n, "target": t, "saved": round(s, 2)} for i, n, t, s in await cur.fetchall()]
+
+    async def add_envelope(self, user_id: int, name: str, target: float, limit: int = 20) -> int | None:
+        rows = await self.envelopes(user_id)
+        if len(rows) >= limit or any(r["name"].casefold() == name.casefold() for r in rows):
+            return None
+        cur = await self.conn.execute("INSERT INTO envelopes(user_id, name, target) VALUES (?,?,?)", (user_id, name, target))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def delete_envelope(self, user_id: int, env_id: int) -> bool:
+        """The money stays in the piggy bank, only its label goes."""
+        cur = await self.conn.execute("DELETE FROM envelopes WHERE id=? AND user_id=?", (env_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    # --- trip mode
+    async def trip(self, user_id: int) -> dict | None:
+        cur = await self.conn.execute("SELECT trip_name, trip_code, trip_since FROM user_settings WHERE user_id=?",
+                                      (user_id,))
+        row = await cur.fetchone()
+        return {"name": row[0], "code": row[1], "since": row[2]} if row and row[0] else None
+
+    async def set_trip(self, user_id: int, name: str | None, code: str | None = None, since: str | None = None) -> None:
+        await self.conn.execute(
+            "INSERT INTO user_settings(user_id, trip_name, trip_code, trip_since) VALUES (?,?,?,?) ON CONFLICT(user_id) "
+            "DO UPDATE SET trip_name=excluded.trip_name, trip_code=excluded.trip_code, trip_since=excluded.trip_since",
+            (user_id, name, code, since))
+        await self.conn.commit()
+
+    async def tagged(self, user_id: int, since: str) -> list[dict]:
+        cur = await self.conn.execute(
+            "SELECT amount, orig_amount, currency, category, COALESCE(tags,'') FROM expenses "
+            "WHERE user_id=? AND kind='expense' AND created_at>=?", (user_id, since))
+        names = ("amount", "orig_amount", "currency", "category", "tags")
+        return [dict(zip(names, r)) for r in await cur.fetchall()]
+
+    # --- dates to remember
+    async def list_events(self, user_id: int) -> list[dict]:
+        cur = await self.conn.execute("SELECT id, name, day, month FROM events WHERE user_id=? ORDER BY id", (user_id,))
+        return [{"id": i, "name": n, "day": d, "month": m} for i, n, d, m in await cur.fetchall()]
+
+    async def add_event(self, user_id: int, name: str, day: int, month: int, limit: int = 100) -> int | None:
+        if len(await self.list_events(user_id)) >= limit:
+            return None
+        cur = await self.conn.execute("INSERT INTO events(user_id, name, day, month) VALUES (?,?,?,?)",
+                                      (user_id, name, day, month))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def delete_event(self, user_id: int, event_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM events WHERE id=? AND user_id=?", (event_id, user_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def event_owners(self) -> list[int]:
+        cur = await self.conn.execute("SELECT DISTINCT user_id FROM events")
+        return [r[0] for r in await cur.fetchall()]
+
+    async def average_expense(self, user_id: int, category: str) -> float:
+        cur = await self.conn.execute("SELECT AVG(amount) FROM expenses WHERE user_id=? AND kind='expense' AND category=?",
+                                      (user_id, category))
+        return (await cur.fetchone())[0] or 0.0
 
     # --- piggy bank goal and one-time notices
     async def get_goal(self, user_id: int) -> dict | None:
