@@ -321,7 +321,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
                 spec = ask.clean_spec(await llm.parse_question(text[:300], custom), custom)
             except Exception as e:  # LLMError, network errors: the local reading will do
                 log.warning("question parse failed: %s", e)
-        spec = spec or ask.local_spec(text, custom)
+        spec = ask.merge(spec, ask.local_spec(text, custom))
         if spec["intent"] == "balance":
             await msg.answer(f"💰 На счету: {money(await db.balance(uid))}")
             return

@@ -96,3 +96,10 @@ async def test_alerts_through_api(client):  # noqa: F811
     assert (await c.post("/api/alerts", json={"code": "XXX", "quote": "GEL", "price": 1}, headers=H())).status == 400
     assert (await c.post("/api/alerts", json={"code": "USD", "quote": "GEL", "price": -1}, headers=H())).status == 400
     assert (await (await c.get("/api/alerts", headers=H())).json()) == {"alerts": []}
+
+
+def test_a_named_thing_is_not_widened_to_its_category():
+    local = ask.local_spec("когда я последний раз платил за интернет?")
+    model = ask.clean_spec({"intent": "last", "period": "all", "category": "Связь"})
+    assert ask.merge(model, local)["words"] == ["интерн"] and ask.merge(model, local)["category"] is None
+    assert ask.merge(None, local) == local

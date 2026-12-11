@@ -81,6 +81,15 @@ def clean_spec(data, custom: list[str] | None = None) -> dict | None:
             "words": [_norm(str(w))[:20] for w in words if str(w).strip()][:3]}
 
 
+def merge(model: dict | None, local: dict) -> dict:
+    """The model likes to widen «интернет» to the whole «Связь»: keep the thing that was actually asked about."""
+    if not model:
+        return local
+    if model["category"] and not model["words"] and local["words"] and not local["category"]:
+        return {**model, "category": None, "words": local["words"]}
+    return model
+
+
 def span(spec: dict, now: datetime, tz: tzinfo) -> tuple[str, str, str, tuple[str, str] | None]:
     """(since, until, how to call it, the month before for comparison)."""
     period, month = spec["period"], spec["month"]
