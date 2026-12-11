@@ -277,7 +277,7 @@ button:active:not(:disabled) { transform: scale(.96); filter: brightness(1.1); }
 .hero:not(.piggy-hero) > .viewcur { position: absolute; top: 14px; right: 14px; }
 .hero:not(.piggy-hero) .muted, .hero:not(.piggy-hero) .delta { color: var(--on-hero) !important; opacity: .86; }
 .hero:not(.piggy-hero) .big { font-size: 40px; font-weight: 800; color: var(--on-hero) !important; font-variant-numeric: tabular-nums; }
-.hero:not(.piggy-hero) > .minus-badge { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 4px 11px 4px 9px; border-radius: 20px; background: #fff; color: #d92d3a; font-size: 12px; font-weight: 700; }
+.minus-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 2px 9px 2px 7px; border-radius: 20px; background: #fff; color: #d92d3a; font-size: 11px; font-weight: 700; vertical-align: 1px; }
 .minus-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .hero .sub { gap: 10px; }
 .hero:not(.piggy-hero) .sub span { flex: 1; min-width: 0; background: var(--veil); border-radius: 14px; padding: 9px 12px; color: var(--on-hero); font-size: 12px; }
