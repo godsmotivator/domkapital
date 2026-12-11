@@ -1169,8 +1169,10 @@ function billRow(b, after) {
   const wrap = el("div", "bill"), row = el("button", "rec");
   const ico = el("div", "ico", ICONS[b.category] || "📅"); ico.style.background = color(b.category) + "26";
   const main = el("div", "main");
-  const when = niceDate(b.due_date) + " · " + b.when + (b.repeat && b.period ? " · " + b.repeat : "");
-  main.append(el("div", "d", b.name), el("div", "m" + (b.days_left < 0 ? " late" : b.days_left <= 3 ? " soon" : ""), when));
+  const meta = el("div", "m");
+  meta.append(el("span", "when" + (b.days_left < 0 ? " late" : b.days_left <= 3 ? " soon" : ""), b.when),
+    " " + niceDate(b.due_date) + (b.repeat && b.period ? " · " + b.repeat : ""));
+  main.append(el("div", "d", b.name), meta);
   const sum = b.currency ? fmt(b.amount) + " " + (isOwn(b) ? vsym() : b.symbol || b.currency) : money(b.amount);
   row.append(ico, main); row.onclick = () => openBill(b, after);
   const side = el("div", "billside");
@@ -1220,9 +1222,19 @@ function openBill(b, after) {
     } else sh.append(save);
   });
 }
+/* a row of figures at the top of a page: [title, value, "pos" | "neg" | ""] */
+function statRow(items) {
+  const box = el("div", "hbar stats" + items.length);
+  for (const [title, value, cls] of items) { const tile = el("div", "stat"); tile.append(el("small", "", title), el("b", cls || "", value)); box.append(tile); }
+  return box;
+}
+function emptyCard(icon, text) {
+  const box = el("div", "card blank"); box.append(el("div", "bigico", icon), el("div", "", text)); return box;
+}
+function tinted(icon, tint) { const i = el("div", "ico", icon); i.style.background = tint + "2e"; return i; }
 function billsSwitch() {
   const seg = el("div", "seg billseg");
-  for (const [k, v] of [["bills", "Оплаты"], ["debts", "Долги"], ["events", "Даты"]]) {
+  for (const [k, v] of [["bills", "📅 Оплаты"], ["debts", "🤝 Долги"], ["events", "🎁 Даты"]]) {
     const b = el("button", (S.billsTab || "bills") === k ? "on" : "", v);
     b.onclick = () => { S.billsTab = k; S.lastKey = null; loadBills(); };
     seg.append(b);
@@ -1232,9 +1244,11 @@ function billsSwitch() {
 function debtRow(d) {
   const wrap = el("div", "bill"), row = el("button", "rec"), mine = d.direction === "me";
   const main = el("div", "main");
-  main.append(el("div", "d", d.person), el("div", "m" + (d.days_left == null ? "" : d.days_left < 0 ? " late" : d.days_left <= 3 ? " soon" : ""),
-    d.due_date ? niceDate(d.due_date) + " · " + d.when : "без срока"));
-  row.append(el("div", "ico", mine ? "📤" : "📥"), main); row.onclick = () => openDebt(d);
+  const meta = el("div", "m");
+  if (d.due_date) meta.append(el("span", "when" + (d.days_left < 0 ? " late" : d.days_left <= 3 ? " soon" : ""), d.when), " " + niceDate(d.due_date));
+  else meta.textContent = "без срока";
+  main.append(el("div", "d", d.person), meta);
+  row.append(tinted(mine ? "📤" : "📥", mine ? "#ef4444" : "#22c55e"), main); row.onclick = () => openDebt(d);
   const side = el("div", "billside");
   side.append(el("div", "a", d.currency ? fmt(d.remaining) + " " + d.symbol : money(d.remaining)));
   const done = el("button", "paybtn", mine ? "✓ Отдал" : "✓ Вернули"); done.onclick = () => repayDebt(d, null);
@@ -1294,12 +1308,13 @@ async function loadDebts(quiet) {
   S.lastKey = key;
   const root = $("page-bills"); root.replaceChildren(billsSwitch());
   const add = el("button", "btn", "＋ Записать долг"); add.onclick = () => openDebt(null); root.append(add);
-  for (const [title, dir, total] of [["Вам должны", "them", r.owed_to_me], ["Вы должны", "me", r.i_owe]]) {
+  if (r.debts.length) root.append(statRow([["Вам должны", money(r.owed_to_me), "pos"], ["Вы должны", money(r.i_owe), "neg"]]));
+  for (const [title, dir] of [["Вам должны", "them"], ["Вы должны", "me"]]) {
     const items = r.debts.filter(d => d.direction === dir); if (!items.length) continue;
-    root.append(el("div", "label", title + ": " + money(total)));
+    root.append(el("div", "label", title));
     const card = el("div", "card flush"); items.forEach(d => card.append(debtRow(d))); root.append(card);
   }
-  if (!r.debts.length) root.append(el("div", "empty", "Долгов нет. Можно написать в чат: «дал в долг Гиоргию 100 до пятницы» или «занял у Нино 200»."));
+  if (!r.debts.length) root.append(emptyCard("🤝", "Долгов нет. Можно написать в чат: «дал в долг Гиоргию 100 до пятницы» или «занял у Нино 200»."));
   root.append(el("div", "hint", "Долг меняет баланс, но не считается ни расходом, ни доходом."));
 }
 async function loadBills(quiet) {
@@ -1315,14 +1330,17 @@ async function loadBills(quiet) {
     const root = $("page-bills"); root.replaceChildren(billsSwitch());
     const add = el("button", "btn", "＋ Добавить оплату"); add.onclick = () => openBill(null);
     root.append(add);
-    if (r.month_total) root.append(el("div", "hint", "В ближайшие 30 дней: " + money(r.month_total)));
+    if (r.bills.length) {
+      const late = r.bills.filter(b => b.days_left < 0).length;
+      root.append(statRow([["За 30 дней", money(r.month_total || 0)], ["В списке", String(r.bills.length)], ["Просрочено", String(late), late ? "neg" : ""]]));
+    }
     const groups = [["Просрочено", b => b.days_left < 0], ["Ближайшие 7 дней", b => b.days_left >= 0 && b.days_left <= 7], ["Позже", b => b.days_left > 7]];
     for (const [title, test] of groups) {
       const items = r.bills.filter(test); if (!items.length) continue;
       root.append(el("div", "label", title));
       const card = el("div", "card flush"); items.forEach(b => card.append(billRow(b))); root.append(card);
     }
-    if (!r.bills.length) root.append(el("div", "empty", "Список пуст. Добавьте аренду, интернет, коммуналку, кредит — бот напомнит о сроке."));
+    if (!r.bills.length) root.append(emptyCard("🧾", "Список пуст. Добавьте аренду, интернет, коммуналку, кредит — бот напомнит о сроке."));
     root.append(el("div", "hint", "Бот напомнит в чате за день и в день оплаты. «✓ Оплатил» записывает расход и переносит срок на следующий раз."));
   } catch (e) { if (!quiet || e.status === 401) fatal(e); }
 }
@@ -1346,7 +1364,7 @@ async function loadPiggy(quiet) {
     const put = el("button", "btn", "＋ Пополнить"), take = el("button", "btn ghost", "− Снять");
     put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");
     acts.append(put, take); hero.append(acts); root.append(hero);
-    root.append(goalCard(sum.goal));
+    root.append(el("div", "label", "Цель"), goalCard(sum.goal));
     envelopeBlock(root, env.envelopes);
     const foreign = sum.holdings.filter(h => h.code !== "GEL");
     if (foreign.length) {
@@ -1370,7 +1388,9 @@ async function loadPiggy(quiet) {
           const p = el("div", "m " + (gain >= 0 ? "pos" : "neg"), (gain >= 0 ? "+" : "−") + q.show(Math.abs(gain)));
           p.style.fontSize = "12px"; right.append(p);
         } else right.textContent = "—";
-        row.append(el("div", "ico", h.crypto ? "🪙" : "💵"), main, right); hc.append(row);
+        const ico = tinted(h.symbol, PALETTE[hc.children.length % PALETTE.length]);
+        ico.classList.add("coin"); if (h.symbol.length > 1) ico.classList.add("long"); ico.style.color = PALETTE[hc.children.length % PALETTE.length];
+        row.append(ico, main, right); hc.append(row);
       }
       root.append(hc);
     }
@@ -1389,13 +1409,13 @@ function envelopeBlock(root, list) {
   if (list.length) {
     const card = el("div", "card flush");
     for (const v of list) {
-      const row = el("button", "lim"); row.type = "button"; row.onclick = () => openEnvelope(v);
-      const top = el("div", "top2");
-      top.append(el("span", "", "✉️ " + v.name), el("span", "", v.target ? money(v.saved) + " из " + money(v.target) : money(v.saved)));
-      row.append(top);
+      const row = el("button", "envrow"); row.type = "button"; row.onclick = () => openEnvelope(v);
+      const body = el("div", "body"), top = el("div", "line");
+      top.append(el("span", "n", v.name), el("b", "", money(v.saved)));
+      body.append(top); row.append(tinted("✉️", PALETTE[v.id % PALETTE.length]), body);
       if (v.target) {
         const tr = el("div", "track"), f = el("div", "fill"); f.style.width = Math.min(100, v.saved / v.target * 100) + "%";
-        tr.append(f); row.append(tr, el("div", "note", v.saved >= v.target ? "Собрано 🎉" : "Осталось " + money(v.target - v.saved)));
+        tr.append(f); body.append(tr, el("div", "note", v.saved >= v.target ? "Собрано 🎉" : "из " + money(v.target) + " · осталось " + money(v.target - v.saved)));
       }
       card.append(row);
     }
@@ -1500,8 +1520,10 @@ async function loadEvents(quiet) {
   const card = el("div", "card flush"); card.style.marginTop = "12px";
   for (const e of list) {
     const row = el("div", "rec"), main = el("div", "main");
-    main.append(el("div", "d", e.name), el("div", "m" + (e.days_left <= 7 ? " soon" : ""),
-      niceDate(e.date) + " · " + (e.days_left === 0 ? "сегодня" : e.days_left === 1 ? "завтра" : "через " + e.days_left + " дн.")));
+    const meta = el("div", "m");
+    meta.append(el("span", "when" + (e.days_left <= 7 ? " soon" : ""), e.days_left === 0 ? "сегодня" : e.days_left === 1 ? "завтра" : "через " + e.days_left + " дн."),
+      " " + niceDate(e.date));
+    main.append(el("div", "d", e.name), meta);
     if (e.turns && section === "birthday") main.append(el("div", "m", (e.days_left === 0 ? "Исполняется " : "Исполнится ") + e.turns));
     if (e.turns && section !== "birthday") main.append(el("div", "m", (e.days_left === 0 ? "Сегодня " : "Будет ") + e.turns));
     if (e.age) main.append(el("div", "m", info.age + e.age));
@@ -1509,7 +1531,7 @@ async function loadEvents(quiet) {
     main.onclick = () => openEvent(e, section); main.style.cursor = "pointer";
     const del = el("button", "viewdel", "✕"); del.setAttribute("aria-label", "Убрать");
     del.onclick = async () => { try { await send("DELETE", "/api/events/" + e.id); refresh(true); } catch (x) { toast("Не получилось"); } };
-    row.append(el("div", "ico", info.icon), main, del); card.append(row);
+    row.append(tinted(info.icon, {birthday: "#ec4899", holiday: "#f59e0b", date: "#6366f1"}[section]), main, del); card.append(row);
   }
   if (!list.length) card.append(el("div", "empty", info.empty));
   root.append(card);
@@ -1570,13 +1592,18 @@ function openEvent(e, section) {
 }
 
 function goalCard(g) {
-  const card = el("button", "card goal"); card.onclick = () => openGoal(g);
-  if (!g) { card.append(el("div", "d", "🎯 Поставить цель"), el("div", "m", "Например: накопить 2000 $ к лету")); return card; }
+  const card = el("button", "card goal"); card.type = "button"; card.onclick = () => openGoal(g);
+  const head = (title, hint, tail) => {
+    const line = el("div", "goalhead"), text = el("span", "txt");
+    text.append(el("b", "", title)); if (hint) text.append(el("small", "", hint));
+    line.append(tinted("🎯", "#ef4444"), text, el("span", "pct", tail)); return line;
+  };
+  if (!g) { card.append(head("Поставить цель", "Например: накопить 2000 $ к лету", "›")); return card; }
   const sym = c => g.currency ? fmt(c) + " " + g.currency : money(c);
-  card.append(el("div", "d", "🎯 Цель: " + sym(g.amount) + (g.due_date ? " до " + niceDate(g.due_date) + " " + g.due_date.slice(0, 4) : "")));
+  card.append(head("Цель: " + sym(g.amount), g.due_date ? "до " + niceDate(g.due_date) + " " + g.due_date.slice(0, 4) : "без срока", g.saved == null ? "" : Math.round(g.share * 100) + "%"));
   if (g.saved == null) { card.append(el("div", "m", "Курс сейчас недоступен")); return card; }
   const tr = el("div", "track"), f = el("div", "fill"); f.style.width = g.share * 100 + "%"; tr.append(f);
-  let text = Math.round(g.share * 100) + "% · накоплено " + sym(g.saved);
+  let text = "Накоплено " + sym(g.saved);
   text += g.left ? " · осталось " + sym(g.left) + (g.per_month ? " · по " + sym(g.per_month) + " в месяц" : "") : " · цель достигнута 🎉";
   card.append(tr, el("div", "m", text));
   return card;
@@ -1753,7 +1780,6 @@ async function renderMore() {
   if (st.role !== "shared") { clr = linkSet("🗑", "#ef4444", "Очистить историю", "30 дней можно вернуть", openClear); clr.classList.add("warn"); }
   section("Данные", exp, clr);
 
-  if (tg) { const c = el("button", "btn ghost", "Закрыть приложение"); c.onclick = () => tg.close(); root.append(c); }
   root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере."));
 }
 
@@ -1784,6 +1810,7 @@ function setPage(p, target) {
 applyLook();
 if (tg && tg.onEvent) tg.onEvent("themeChanged", applyLook);
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => { haptic("tap"); setPage(t.dataset.page); });
+$("quit").onclick = () => { haptic("tap"); if (tg) tg.close(); };
 
 async function loadSummary(quiet) {
   try {
