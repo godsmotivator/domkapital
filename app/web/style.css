@@ -353,3 +353,5 @@ main > section:not([hidden]) { animation: rise .28s ease-out; }
 .shopname .box { flex: none; width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--hint); display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; }
 .shoprow.done .shopname { color: var(--hint); text-decoration: line-through; }
 .shoprow.done .box { background: var(--brand); border-color: transparent; color: var(--on-brand); }
+.field textarea { width: 100%; border: 1px solid rgba(128, 128, 128, .14); background: var(--card); color: var(--text); border-radius: 14px; padding: 12px 14px; font: inherit; resize: vertical; outline: none; }
+.field textarea:focus { border-color: var(--pick, var(--accent)); }

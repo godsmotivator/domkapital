@@ -350,6 +350,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if text:  # quick text entry, same as in the chat
             if len(text) > 500:
                 return web.json_response({"error": "too_long"}, status=400)
+            wanted = shopping.parse(text)
+            if wanted:
+                added = await db.shop_add(uid, wanted, shopping.MAX_ITEMS)
+                return web.json_response({"added": 0, "shopping": len(added)})
             text, tags, note = extract_meta(text)
             repeat = parse_command(text)
             if repeat:

@@ -501,7 +501,7 @@ function textMode(box) {
     go.disabled = true;
     try {
       const r = await send("POST", "/api/records", {text});
-      haptic("success"); closeSheet(); toast(r.added > 1 ? "Добавлено записей: " + r.added : "Добавлено"); refresh(true);
+      haptic("success"); closeSheet(); toast(r.shopping != null ? "Добавил в список покупок: " + r.shopping : r.added > 1 ? "Добавлено записей: " + r.added : "Добавлено"); refresh(true);
     } catch (e) {
       toast(e.message === "no_amounts" ? "Не нашёл сумму. Пример: кофе 8" : e.message === "no_rate" ? "Не нашёл курс валюты. Добавьте: «по курсу 2.7»" : "Не получилось добавить");
     } finally { go.disabled = false; }
@@ -627,7 +627,8 @@ async function openShopping() {
   let data;
   try { data = await api("/api/shopping"); } catch (e) { return toast("Не получилось открыть список"); }
   openSheet(sh => {
-    const add = input("text", "", {placeholder: "молоко, хлеб, яйца", maxLength: 500, enterKeyHint: "done"});
+    const add = el("textarea");
+    Object.assign(add, {rows: 3, maxLength: 2000, placeholder: "молоко, хлеб, яйца\nили каждый товар с новой строки"});
     const list = el("div", "card flush"), foot = el("div");
     const sum = input("text", "", {inputMode: "decimal", placeholder: "можно пропустить"});
     const reload = async () => { data = await api("/api/shopping"); draw(); refresh(true); };
@@ -660,8 +661,7 @@ async function openShopping() {
       }
     };
     const plus = el("button", "btn ghost", "＋ Добавить"); plus.onclick = submit;
-    add.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
-    sh.append(el("div", "grab"), el("h3", "", "🛒 Список покупок"), field("Что купить (можно несколько через запятую)", add), plus,
+    sh.append(el("div", "grab"), el("h3", "", "🛒 Список покупок"), field("Что купить (можно вставить целый список)", add), plus,
       el("div", "label", "В списке"), list, foot);
     draw();
   });

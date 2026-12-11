@@ -10,11 +10,35 @@ _EXPLICIT = re.compile(r"^(?:добавь |запиши )?(?:в список(?: 
 _BUY = re.compile(r"^(?:надо |нужно )?купить\s*[:\-—]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
 
 
+# «30 шт», «3 кг», «кг 5», «3,2%»: how much of a thing, not what it costs
+_UNIT = r"(?:шт|штук[аи]?|кг|кило(?:грамм\w*)?|гр?|грамм\w*|л|литр\w*|мл|пач\w*|уп|упак\w*|бут\w*|банк[аи]|пуч\w*|десят\w*|буханк\w*)"
+_QUANTITY = re.compile(rf"\d+(?:[.,]\d+)?\s*(?:%|{_UNIT}(?![а-яёa-z]))|(?<![а-яёa-z]){_UNIT}\.?\s*\d+(?:[.,]\d+)?(?!\d)",
+                       re.IGNORECASE)
+_MONEY = re.compile(r"\d|^\+|[₾$€₽£#]|(?<![а-яё])(?:лари|рубл|доллар|евро|купил|потратил|заплатил|оплатил|отдал|получил|"
+                    r"зарплат|долг|занял|верн)", re.IGNORECASE)
+_BULLET = re.compile(r"^\s*(?:[-–—•*·]+|\d{1,2}[.)](?!\d))\s*")
+_HEADER = re.compile(r"^(?:(?:надо |нужно )?купить|в список(?: покупок)?|список(?: покупок)?|покупки)\s*:?\s*$", re.IGNORECASE)
+
+
 def split_items(text: str) -> list[str]:
-    """«молоко, хлеб и яйца» -> three items."""
-    parts = re.split(r"[,;\n]+|\s+и\s+", text)
+    """«молоко, хлеб и яйца» or one thing per line -> names. A comma between digits is a decimal one."""
+    lines = [_BULLET.sub("", line) for line in text.split("\n")]
+    lines = [line for line in lines if line.strip() and not _HEADER.match(line.strip())]
+    parts = [p for line in lines for p in re.split(r";|(?<!\d),|,(?!\d)", line)]
+    if len(lines) == 1 and parts:  # in a column «красный и зеленый» is one line, one thing
+        parts[-1:] = re.split(r"\s+и\s+", parts[-1])
     names = (" ".join(p.split()).strip(" .!")[:MAX_NAME] for p in parts)
     return [n for n in names if n]
+
+
+def looks_like_list(text: str) -> list[str] | None:
+    """A column or a comma-separated row of things with no prices in it: that is a shopping list."""
+    names = split_items(text)
+    in_column = sum(bool(line.strip()) for line in text.split("\n")) > 1
+    if len(names) < (2 if in_column else 3) or any(len(n.split()) > 10 for n in names):
+        return None
+    priced = sum(bool(_MONEY.search(_QUANTITY.sub(" ", n))) for n in names)
+    return None if priced else names
 
 
 def parse(text: str) -> list[str] | None:
@@ -29,4 +53,4 @@ def parse(text: str) -> list[str] | None:
     # «купить молоко 5» may well be an expense or a plan with a price: leave numbers alone
     if found and not any(c.isdigit() for c in found["rest"]):
         return split_items(found["rest"]) or None
-    return None
+    return looks_like_list(text)

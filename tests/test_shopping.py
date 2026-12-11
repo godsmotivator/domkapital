@@ -59,3 +59,58 @@ async def test_list_through_api(client):  # noqa: F811
     assert first == {"removed": 1, "recorded": True} and second == {"removed": 0, "recorded": False}
     summary = await (await c.get("/api/summary?period=day", headers=H())).json()
     assert summary["shop_left"] == 1 and summary["expense"] == 12.5
+
+
+LONG = """Яйца 30 шт
+Картошка кг 5
+Лук 3 кг
+Болгарский красный и зеленый
+Помидоры
+Зелень всех видов
+Мята тоже
+Имбирь
+Капуста
+Лабне
+Баклажан
+Молоко
+Творог
+Сахар еще возьми
+Сливочное масло президент
+Масло аведовь
+Фрукты много не бери по две или три
+Филе
+Маргарин для выпечки и соленный"""
+
+
+def test_a_column_without_prices_is_a_list():
+    names = shopping.parse(LONG)
+    assert len(names) == 19 and names[:4] == ["Яйца 30 шт", "Картошка кг 5", "Лук 3 кг", "Болгарский красный и зеленый"]
+
+
+@pytest.mark.parametrize("text,items", [
+    ("молоко, хлеб, яйца 10 шт, кефир 3,2%", ["молоко", "хлеб", "яйца 10 шт", "кефир 3,2%"]),
+    ("Список:\n1. молоко\n2) хлеб\n- сыр", ["молоко", "хлеб", "сыр"]),
+    ("купить\nмолоко\nхлеб 2 кг", ["молоко", "хлеб 2 кг"]),
+])
+def test_other_shapes_of_a_list(text, items):
+    assert shopping.parse(text) == items
+
+
+@pytest.mark.parametrize("text", [
+    "кофе 8\nтакси 12", "кофе 8, такси 12, обед 30", "кофе 8,5", "молоко\nхлеб 3\nсыр", "наличные 40, карта 25",
+    "купил молоко, хлеб, сыр", "молоко", "молоко, хлеб", "+50000 зарплата", "куртка 50 $, носки, шапка",
+])
+def test_money_messages_are_not_a_list(text):
+    assert shopping.parse(text) is None
+
+
+async def test_pasted_list_goes_to_shopping(w):  # noqa: F811
+    reply = (await w.say(OWNER, LONG))[0]
+    assert "Купить: 19" in reply.text
+    assert not (await w.db.totals(5, "0001-01-01")).get("expense")
+
+
+async def test_list_typed_into_the_app_form(client):  # noqa: F811
+    c, db = client
+    r = await (await c.post("/api/records", json={"text": "молоко, хлеб и яйца"}, headers=H())).json()
+    assert r == {"added": 0, "shopping": 3}
