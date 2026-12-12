@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from .currencies import extract_currency
-from .maincur import CHOICES, view as main_view
+from .maincur import CHOICES
 from .parser import Expense, to_float_safe
 from .periods import MONTHS_GEN
 from .tz import user_tz
@@ -184,7 +184,7 @@ def when_text(days: int) -> str:
     return "сегодня" if days == 0 else "завтра" if days == 1 else f"через {days} дн."
 
 
-async def due_events(db, settings, now: datetime, rates=None) -> list[tuple[int, str, str]]:
+async def due_events(db, settings, now: datetime) -> list[tuple[int, str, str]]:
     """(account, notice key, message): a week ahead and on the day itself, from 10 in the morning."""
     out = []
     for user_id in await db.event_owners():
@@ -201,9 +201,5 @@ async def due_events(db, settings, now: datetime, rates=None) -> list[tuple[int,
             if e["turns"]:
                 verb = ("Исполняется" if e["days_left"] == 0 else "Исполнится") if e["kind"] == "birthday" else "Лет с этого дня:"
                 text += f" {verb} {e['turns']}."
-            usual = await db.average_expense(user_id, "Подарки")
-            if usual and e["days_left"] and e["kind"] != "date":
-                v = await main_view(db, rates, user_id, settings.currency)
-                text += f"\nНа подарки у вас в среднем уходит {v.text(round(usual * 1.0, 0))}."
             out.append((user_id, key, text))
     return out

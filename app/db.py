@@ -830,11 +830,6 @@ class Database:
         cur = await self.conn.execute("SELECT DISTINCT user_id FROM events")
         return [r[0] for r in await cur.fetchall()]
 
-    async def average_expense(self, user_id: int, category: str) -> float:
-        cur = await self.conn.execute("SELECT AVG(amount) FROM expenses WHERE user_id=? AND kind='expense' AND category=?",
-                                      (user_id, category))
-        return (await cur.fetchone())[0] or 0.0
-
     # --- piggy bank goal and one-time notices
     async def get_goal(self, user_id: int) -> dict | None:
         cur = await self.conn.execute("SELECT amount, currency, due_date FROM goals WHERE user_id=?", (user_id,))

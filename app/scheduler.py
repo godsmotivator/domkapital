@@ -69,7 +69,7 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
     for user_id, alert_id, text in await alerts.due(db, rates):
         if await _send(bot, access, user_id, text):
             await db.delete_alert(user_id, alert_id)
-    for user_id, key, text in await due_events(db, settings, moment, rates):
+    for user_id, key, text in await due_events(db, settings, moment):
         if await _send(bot, access, user_id, text):
             await db.mark_noticed(user_id, key)
     await offsite_backups(bot, db, settings, moment)
