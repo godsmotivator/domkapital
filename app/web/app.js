@@ -1359,7 +1359,7 @@ async function loadPiggy(quiet) {
     S.lastKey = key;
     const root = $("page-piggy"); root.replaceChildren();
     const hero = el("div", "card hero piggy-hero");
-    hero.append(el("div", "pig", "🐷"), el("div", "big", money(sum.total)), el("div", "muted", "сейчас в копилке"));
+    hero.append(el("div", "pig", "🐷"), el("div", "big", money(sum.worth)), el("div", "muted", "сейчас в копилке"));
     const acts = el("div", "piggy-actions");
     const put = el("button", "btn", "＋ Пополнить"), take = el("button", "btn ghost", "− Снять");
     put.onclick = () => openAdd("saving"); take.onclick = () => openAdd("unsave");

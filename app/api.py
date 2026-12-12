@@ -35,7 +35,7 @@ from .recurring import create_rules, describe, parse_command, rule_from_record, 
 from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
 from .security import HEADERS, Alarm, RateLimiter, content_policy
-from .outlook import goal_progress
+from .outlook import goal_progress, piggy_worth
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
 
@@ -576,7 +576,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         return web.json_response({
             "currency": settings.currency, "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d"),
             "goal": await goal_progress(db, rates, settings.timezone, uid),
-            "total": await db.savings_total(uid), "holdings": holdings, "custom_categories": await db.categories(uid),
+            "total": await db.savings_total(uid), "worth": piggy_worth(holdings), "holdings": holdings, "custom_categories": await db.categories(uid),
             "all_categories": ALL_CATEGORIES + await custom_names(uid)})
 
     async def category_fields(request: web.Request, own_id: int | None = None):

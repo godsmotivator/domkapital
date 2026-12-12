@@ -213,6 +213,7 @@ async def test_savings_and_foreign_currency_through_api(client):
     s = await (await c.get("/api/summary?period=all", headers=H())).json()
     assert s["balance"] == -130
     assert (await (await c.get("/api/piggy", headers=H())).json())["total"] == 130
+    assert (await (await c.get("/api/piggy", headers=H())).json())["worth"] == 120  # 20 $ now cost 50, not the 60 paid
     recs = (await (await c.get("/api/records?kind=saving&period=all", headers=H())).json())["records"]
     assert len(recs) == 3
     usd = next(x for x in recs if x["currency"] == "USD")

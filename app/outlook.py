@@ -9,13 +9,18 @@ from .db import Database
 from .rates import valuate
 
 
+def piggy_worth(holdings: list[dict]) -> float:
+    """The piggy bank at today's rates; what has no rate right now counts as what was paid for it."""
+    return round(sum(h["value"] if h["value"] is not None else h["cost"] for h in holdings), 2)
+
+
 async def goal_progress(db: Database, rates, default_tz: str, user_id: int, now: datetime | None = None) -> dict | None:
     """The goal in its own currency, with the piggy bank valued at today's rates."""
     goal = await db.get_goal(user_id)
     if goal is None:
         return None
     holdings = await valuate(await db.holdings(user_id), rates)
-    saved_base = sum(h["value"] if h["value"] is not None else h["cost"] for h in holdings)
+    saved_base = piggy_worth(holdings)
     rate = 1.0
     if goal["currency"]:
         found = await rates.get(goal["currency"]) if rates else None

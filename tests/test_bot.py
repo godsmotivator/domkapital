@@ -182,7 +182,7 @@ async def test_piggy_bank_flow(h):
     # piggy money is neither an expense nor income
     totals = await db.totals(5, "0001-01-01")
     assert "expense" not in totals and "income" not in totals
-    assert "170" in await bot.say("/piggy")
+    assert "В копилке: 195" in await bot.say("/piggy")  # 70 lari + 50 $ at today's 2.5
     stats = await bot.say("/stats")
     assert "🐷" not in stats and "копилк" not in stats.lower()   # the piggy bank is shown only by /piggy
     assert "из копилки" in await bot.say("/last")                 # transfers are listed among the records

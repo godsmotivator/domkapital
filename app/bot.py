@@ -30,7 +30,7 @@ from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
 from .offsite import owner_copy
 from .reconcile import parse_actual
-from .outlook import goal_progress
+from .outlook import goal_progress, piggy_worth
 from .scheduler import BACKUP_CAPTION, run_forever
 from .security import RateLimiter, private_files
 from .tags import extract_meta
@@ -827,7 +827,7 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     @router.message(Command("piggy", "kopilka"))
     async def piggy(msg: Message) -> None:
         uid = acc()
-        total = await db.savings_total(uid)
+        total = piggy_worth(await valuate(await db.holdings(uid), rates))
         rows = await db.search(uid, limit=8, kind="saving")
         tz = await tz_of(uid)
         lines = [f"🐷 В копилке: {money(total)}"]
