@@ -250,3 +250,31 @@ async def test_bills_in_chat(h):
     await bot.press(f"bdel:{b['id']}")
     assert await db.list_bills(5) == []
     assert "когда" in await bot.say("оплатить свет 80")   # no date -> a hint, not an expense
+
+
+async def test_todays_conversation_can_be_wiped_but_notices_stay(h):
+    from aiohttp.test_utils import TestClient, TestServer
+    from aiogram.methods import DeleteMessages
+    from app import chatlog
+    from app.api import make_app
+    from test_api import H, TOKEN
+
+    harness, db = h
+    harness.session.middleware(chatlog.outgoing(db))
+    await harness.say("кофе 8")
+    await harness.bot.send_message(CHAT.id, "Итог недели")  # sent by the scheduler, outside any conversation
+    remembered = await db.chat_since(CHAT.id, "2000-01-01")
+    assert 1 in remembered and len(remembered) == 2            # what was written and what was answered
+
+    app = make_app(Settings(bot_token=TOKEN, allowed_users=frozenset({5})), db, None, harness.bot, FakeRates())
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        r = await client.post("/api/chat/clear", headers=H())
+        assert (r.status, await r.json()) == (200, {"deleted": 2})
+        [wiped] = [m for m in harness.session.calls if isinstance(m, DeleteMessages)]
+        assert wiped.chat_id == 5 and wiped.message_ids == remembered
+        assert await (await client.post("/api/chat/clear", headers=H())).json() == {"deleted": 0}
+        assert await db.last(5)                                # the record itself stays
+    finally:
+        await client.close()

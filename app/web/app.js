@@ -1698,6 +1698,22 @@ function openLimit(category, current, freeCats) {
 }
 
 /* ---------- clear history ---------- */
+function openChatClear() {
+  openSheet(sh => {
+    sh.append(el("h3", "", "Очистить чат за сегодня"));
+    sh.append(el("div", "hint", "Из чата с ботом пропадут ваши сегодняшние сообщения и ответы на них. Отчёты и напоминания останутся. Записи о деньгах не удаляются. Вернуть сообщения будет нельзя."));
+    const go = el("button", "btn danger", "Очистить чат");
+    go.onclick = async () => {
+      go.disabled = true;
+      try {
+        const r = await send("POST", "/api/chat/clear");
+        closeSheet(); haptic("success"); toast(r.deleted ? "Удалено сообщений: " + r.deleted : "Удалять нечего");
+      } catch (e) { toast("Не получилось очистить"); go.disabled = false; }
+    };
+    sh.append(go);
+  });
+}
+
 function openClear() {
   openSheet(sh => {
     sh.append(el("h3", "", "Очистить историю"));
@@ -1803,7 +1819,8 @@ async function renderMore() {
   });
   let clr = null;
   if (st.role !== "shared") { clr = linkSet("🗑", "#ef4444", "Очистить историю", "30 дней можно вернуть", openClear); clr.classList.add("warn"); }
-  section("Данные", exp, clr);
+  const chat = linkSet("🧹", "#0ea5e9", "Очистить чат за сегодня", "Отчёты и напоминания останутся", openChatClear);
+  section("Данные", exp, chat, clr);
 
   root.append(el("div", "hint", "Domkapital · записи хранятся на вашем сервере."));
 }

@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiohttp import web
 
 from . import maincur
@@ -1130,6 +1131,29 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         await db.set_tz(request["uid"], name)
         return web.json_response({"ok": True})
 
+    @routes.post("/api/chat/clear")
+    async def clear_chat(request: web.Request):
+        """Take today's conversation out of the caller's own chat with the bot. Records are not touched."""
+        if bot is None:
+            return web.json_response({"error": "unavailable"}, status=503)
+        chat = request["me"]
+        tz = await user_tz(db, settings.timezone, request["uid"])
+        midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        ids = await db.chat_since(chat, midnight.astimezone(timezone.utc).isoformat(timespec="seconds"))
+        deleted = 0
+        for start in range(0, len(ids), 100):
+            part = ids[start:start + 100]
+            try:
+                await bot.delete_messages(chat, part)
+                deleted += len(part)
+            except TelegramBadRequest as e:  # already gone or too old: nothing left to do with them
+                log.info("chat messages not deleted: %s", e)
+            except TelegramAPIError as e:    # network trouble: keep them for the next try
+                log.warning("chat clearing failed: %s", e)
+                return web.json_response({"error": "unavailable"}, status=502)
+            await db.chat_forget(chat, part)
+        return web.json_response({"deleted": deleted})
+
     @routes.post("/api/export")
     async def export(request: web.Request):
         if bot is None:
@@ -1143,8 +1167,10 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             body = {}
         rng = day_range(tz, (body or {}).get("from"), (body or {}).get("to")) if isinstance(body, dict) else None
         data = await db.export_csv(uid, tz, *(rng or ("0001-01-01", "9999-12-31")))
-        await bot.send_document(request["me"], BufferedInputFile(data, filename="domkapital.csv"),
-                                caption="Выгрузка записей (откройте в Excel)")
+        sent = await bot.send_document(request["me"], BufferedInputFile(data, filename="domkapital.csv"),
+                                       caption="Выгрузка записей (откройте в Excel)")
+        if sent is not None:
+            await db.chat_remember(request["me"], sent.message_id)
         return web.json_response({"sent": True})
 
     app = web.Application(middlewares=[auth], client_max_size=64 * 1024)

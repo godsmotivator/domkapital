@@ -17,7 +17,7 @@ from aiohttp import web
 
 from . import alerts, ask, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
-from . import maincur
+from . import chatlog, maincur
 from .api import make_app
 from .categories import UNSAVINGS, ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
 from .currencies import SYMBOLS
@@ -135,11 +135,15 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not per_user.allow(user.id):
             return None
         token = ACCESS.set((account, role))
+        talk = chatlog.TALK.set(message.chat.id)
+        if isinstance(event, Message):
+            await db.chat_remember(message.chat.id, event.message_id)
         VIEW.set(await maincur.view(db, rates, account, cur))
         try:
             return await handler(event, data)
         finally:
             ACCESS.reset(token)
+            chatlog.TALK.reset(talk)
 
     per_user = RateLimiter(60, 60)                              # any message or button
     llm_minute, llm_day = RateLimiter(20, 60), RateLimiter(300, 86400)  # paid/limited recognition
@@ -1054,6 +1058,7 @@ async def run() -> None:
                     settings.whisper_model) if settings.llm_enabled else None
     log.info("Starting Domkapital (LLM %s)", "on" if llm else "off")
     bot = Bot(settings.bot_token)
+    bot.session.middleware(chatlog.outgoing(db))
     dp = Dispatcher()
     rates = RateService("GEL")
 

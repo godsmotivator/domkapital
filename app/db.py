@@ -103,6 +103,12 @@ CREATE TABLE IF NOT EXISTS goals (
     currency TEXT,
     due_date TEXT
 );
+CREATE TABLE IF NOT EXISTS chat_log (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS notices (
     user_id INTEGER NOT NULL,
     key TEXT NOT NULL,
@@ -845,6 +851,25 @@ class Database:
         cur = await self.conn.execute("DELETE FROM goals WHERE user_id=?", (user_id,))
         await self.conn.commit()
         return cur.rowcount > 0
+
+    # --- the conversation with the bot, to wipe today's on request (Telegram allows it for 48 hours)
+    async def chat_remember(self, chat_id: int, message_id: int) -> None:
+        now = datetime.now(timezone.utc)
+        await self.conn.execute("INSERT OR IGNORE INTO chat_log(chat_id, message_id, at) VALUES (?,?,?)",
+                                (chat_id, message_id, now.isoformat(timespec="seconds")))
+        await self.conn.execute("DELETE FROM chat_log WHERE at<?",
+                                ((now - timedelta(days=3)).isoformat(timespec="seconds"),))
+        await self.conn.commit()
+
+    async def chat_since(self, chat_id: int, since_iso: str) -> list[int]:
+        cur = await self.conn.execute("SELECT message_id FROM chat_log WHERE chat_id=? AND at>=? ORDER BY message_id",
+                                      (chat_id, since_iso))
+        return [r[0] for r in await cur.fetchall()]
+
+    async def chat_forget(self, chat_id: int, message_ids: list[int]) -> None:
+        await self.conn.executemany("DELETE FROM chat_log WHERE chat_id=? AND message_id=?",
+                                    [(chat_id, i) for i in message_ids])
+        await self.conn.commit()
 
     async def noticed(self, user_id: int, key: str) -> bool:
         cur = await self.conn.execute("SELECT 1 FROM notices WHERE user_id=? AND key=?", (user_id, key))
