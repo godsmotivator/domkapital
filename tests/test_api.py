@@ -375,3 +375,31 @@ async def test_rate_board(client):
     j = await (await c.get("/api/rates", headers=H())).json()
     assert [r["code"] for r in j["rates"]] == ["GEL", "USD", "SOL"]
     assert j["rates"][2]["crypto"] and j["rates"][2]["name"] == "Solana" and j["rates"][1]["symbol"] == "$"
+
+
+async def test_withdrawal_takes_the_money_really_received(client):
+    c, db = client
+    async def post(**body):
+        assert (await c.post("/api/records", headers=H(), json=body)).status == 200
+    async def records(kind):
+        rows = (await (await c.get("/api/records?kind=saving&period=all", headers=H())).json())["records"]
+        return [r for r in rows if r["kind"] == kind]
+
+    await post(amount=2, kind="saving", currency="USD", rate=3)
+    await post(amount=1.9, kind="unsave", currency="USD", received=4)  # sold, the fee already taken
+    [out] = await records("unsave")
+    assert (out["amount"], out["orig_amount"]) == (4.0, 1.9)
+    # later: nothing is left at the exchange, so the crumbs go with this withdrawal
+    r = await c.patch(f"/api/records/{out['id']}", headers=H(), json={"all": True, "received": 4.5})
+    assert r.status == 200
+    [out] = await records("unsave")
+    assert (out["amount"], out["orig_amount"]) == (4.5, 2.0)
+    assert await db.holdings(5) == [] or all(abs(q) < 1e-9 for _, q, _ in await db.holdings(5))
+    assert (await c.patch(f"/api/records/{out['id']}", headers=H(), json={"received": 0})).status == 400
+
+    await post(amount=5, kind="saving", currency="USD", rate=3)
+    await post(amount=1, kind="unsave", currency="USD", all=True, received=12)
+    last = max(await records("unsave"), key=lambda x: x["id"])
+    assert (last["amount"], last["orig_amount"]) == (12.0, 5.0)
+    r = await c.post("/api/records", headers=H(), json={"amount": 1, "kind": "unsave", "currency": "USD", "all": True})
+    assert r.status == 400  # nothing of it is left

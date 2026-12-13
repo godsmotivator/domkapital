@@ -344,6 +344,17 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                                   "totals": await db.filtered_totals(uid, **flt),
                                   "today": datetime.now(timezone.utc).astimezone(tz).strftime("%Y-%m-%d")})
 
+    async def held_qty(uid: int, code: str) -> float:
+        return next((q for c, q, _ in await db.holdings(uid) if c == code), 0.0)
+
+    def money_received(body: dict) -> float | None:
+        """What a piggy bank withdrawal really brought in, in lari: fees and the exchanger's rate included."""
+        try:
+            got = round(float(body["received"]), 2)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return got if 0 < got < 1e12 else None
+
     @routes.post("/api/records")
     async def add(request: web.Request):
         uid = request["uid"]
@@ -419,6 +430,14 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         if rate is not None and not (0 < rate < 1e9):
             return web.json_response({"error": "bad_rate"}, status=400)
         from .parser import Expense
+        if kind == "unsave" and code:
+            if body.get("all"):  # everything went out: no crumbs of the coin stay behind
+                amount = round(await held_qty(uid, code), 8)
+                if amount <= 0:
+                    return web.json_response({"error": "nothing_held"}, status=400)
+            got = money_received(body)
+            if got:
+                rate = got / amount
         trip = await db.trip(uid) if kind == "expense" else None
         conv = await convert(Expense(amount, description, category, kind, 0, code, rate), rates)
         if conv is None:
@@ -540,6 +559,19 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             if not desc:
                 return web.json_response({"error": "bad_description"}, status=400)
             fields["description"] = desc
+        if row.kind == "unsave" and row.currency and row.orig_amount and (body.get("all") or "received" in body):
+            qty = row.orig_amount
+            if body.get("all"):
+                qty = round(qty + await held_qty(uid, row.currency), 8)
+                if qty <= 0:
+                    return web.json_response({"error": "bad_request"}, status=400)
+                fields["orig"] = qty
+            if "received" in body:
+                got = money_received(body)
+                if not got:
+                    return web.json_response({"error": "bad_amount"}, status=400)
+                fields["rate"] = got / qty
+                fields.pop("amount", None)
         if body.get("date"):
             keep = datetime.fromisoformat(row.created_at)
             when = await when_from(uid, body["date"], body.get("time"), keep=keep)

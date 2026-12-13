@@ -432,6 +432,11 @@ function delRow(r, withDate) {
   wrap.append(recRow(r, withDate), del); return wrap;
 }
 
+function allLine(box) {
+  const line = el("label", "checkline"); line.append(box, el("span", "", "Вывел всё: остаток этой валюты списать"));
+  return line;
+}
+
 function openEdit(r) {
   openSheet(sh => {
     sh.append(el("h3", "", KIND_TITLE[r.kind] || "Запись"));
@@ -444,9 +449,14 @@ function openEdit(r) {
     const desc = input("text", r.description, {maxLength: 100});
     const date = input("date", r.date);
     let cat = r.category;
-    sh.append(field("Сумма, " + vsym(), amount, "big"), field("Описание", desc));
+    const sale = r.kind === "unsave" && !!r.currency && !own;   // a coin or foreign money taken out of the piggy bank
+    const got = sale ? input("text", "", {inputMode: "decimal", placeholder: plain(round2(shownNum(r.amount)))}) : null;
+    const all = sale ? input("checkbox", "") : null;
+    if (sale) sh.append(field("Получил на руки, " + vsym(), got, "big"), allLine(all), field("Описание", desc));
+    else sh.append(field("Сумма, " + vsym(), amount, "big"), field("Описание", desc));
     let rate = null;
-    if (r.currency && !own) {
+    if (sale) sh.append(el("div", "hint", "Выведено: " + fmt(r.orig_amount) + " " + r.symbol + " по " + plain(round2(r.rate)) + " " + S.cur + " за 1 " + r.symbol));
+    else if (r.currency && !own) {
       rate = input("text", r.rate, {inputMode: "decimal"});
       sh.append(field("Исходная сумма: " + fmt(r.orig_amount) + " " + r.symbol + ". Курс (" + S.cur + " за 1 " + r.symbol + ")", rate));
     }
@@ -465,8 +475,13 @@ function openEdit(r) {
       const body = {};
       const newRate = rate ? num(rate.value) : null;
       if (rate && !(newRate > 0)) return toast("Введите курс больше нуля");
-      if (rate && newRate !== r.rate) body.rate = newRate;      // the server re-prices the original sum
-      else if (a !== before) body.amount = own ? round2(a * r.rate) : L(a);
+      if (sale && all.checked) body.all = true;
+      if (sale && got.value.trim()) {
+        if (!(num(got.value) > 0)) return toast("Введите, сколько получили");
+        body.received = L(num(got.value));
+      }
+      else if (rate && newRate !== r.rate) body.rate = newRate;      // the server re-prices the original sum
+      else if (!sale && a !== before) body.amount = own ? round2(a * r.rate) : L(a);
       if (desc.value.trim() && desc.value.trim().toLowerCase() !== r.description) body.description = desc.value.trim();
       if (cat !== r.category) body.category = cat;
       if (date.value && date.value !== r.date) body.date = date.value;
@@ -545,10 +560,15 @@ function formMode(box, presetKind) {
   const rateField = field("Курс", rate); rateField.hidden = true;
   const curField = field("Валюта", curSel);
   const row = el("div", "rate-row"); row.append(curField, rateField);
+  const got = input("text", "", {inputMode: "decimal", placeholder: "если знаете точно"});
+  const all = input("checkbox", "");
+  const sale = el("div"); sale.append(field("Получил на руки, " + vsym(), got), allLine(all));
+  const isSale = () => kind === "unsave" && curSel.value !== "GEL" && curSel.value !== S.view.code;
+  const drawSale = () => { sale.hidden = !isSale(); };
   const sym = () => { if (curSel.value === "GEL") return S.cur; if (curSel.value === S.view.code) return vsym(); const c = (S.currencies || []).find(x => x.code === curSel.value); return c ? c.symbol : curSel.value; };
   curSel.onchange = async () => {
     const foreign = curSel.value !== "GEL" && curSel.value !== S.view.code;
-    rateField.hidden = !foreign; rate.value = "";
+    rateField.hidden = !foreign; rate.value = ""; drawSale();
     amountField.firstChild.textContent = "Сумма, " + sym();
     if (!foreign) return;
     rateField.firstChild.textContent = "Курс: " + S.cur + " за 1 " + sym() + " (необязательно)";
@@ -558,7 +578,7 @@ function formMode(box, presetKind) {
   if (S.trip && kind === "expense") { curSel.value = S.trip.code; curSel.onchange(); }
   const setKind = k => {
     kind = k; Object.entries(kb).forEach(([x, b]) => b.classList.toggle("on", x === k));
-    catBox.hidden = k !== "expense"; desc.placeholder = k === "expense" ? "Например: кофе" : "Необязательно";
+    drawSale(); catBox.hidden = k !== "expense"; desc.placeholder = k === "expense" ? "Например: кофе" : "Необязательно";
   };
   Object.entries(kb).forEach(([k, b]) => b.onclick = () => setKind(k));
   const tags = input("text", "", {placeholder: "отпуск ремонт", autocapitalize: "off"});
@@ -566,10 +586,15 @@ function formMode(box, presetKind) {
   const rep = repeatSelect();
   const save = el("button", "btn", "Сохранить");
   save.onclick = async () => {
-    const a = num(amount.value);
+    let a = num(amount.value);
+    if (!(a > 0) && isSale() && all.checked) a = 1e-8;   // «everything»: the server knows how much that is
     if (!(a > 0)) return toast("Введите сумму больше нуля");
     const body = {amount: a, description: desc.value.trim(), category: cat, kind, date: date.value, tags: tags.value, note: note.value};
     if (rep.value) body.repeat = rep.value;
+    if (isSale()) {
+      if (all.checked) body.all = true;
+      if (num(got.value) > 0) body.received = L(num(got.value));
+    }
     if (curSel.value !== "GEL") { body.currency = curSel.value; const rv = num(rate.value); if (rv > 0) body.rate = rv; }
     save.disabled = true;
     try {
@@ -577,7 +602,7 @@ function formMode(box, presetKind) {
       haptic("success"); closeSheet(); toast("Добавлено"); refresh(true);
     } catch (e) { toast(e.message === "no_rate" ? "Не нашёл курс, введите его вручную" : "Не получилось добавить"); } finally { save.disabled = false; }
   };
-  box.append(seg, amountField, row, field("Описание (необязательно)", desc), catBox, field("Дата", date), field("Повторять", rep), field("Теги (необязательно)", tags), field("Заметка (необязательно)", note), save);
+  box.append(seg, amountField, row, sale, field("Описание (необязательно)", desc), catBox, field("Дата", date), field("Повторять", rep), field("Теги (необязательно)", tags), field("Заметка (необязательно)", note), save);
   setKind(kind);
   setTimeout(() => amount.focus(), 50);
 }

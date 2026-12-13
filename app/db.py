@@ -968,15 +968,17 @@ class Database:
     async def update_record(self, user_id: int, rec_id: int, *, amount: float | None = None,
                             description: str | None = None, category: str | None = None,
                             created_at: str | None = None, rate: float | None = None, tags: str | None = None,
-                            note: str | None = None) -> bool:
+                            note: str | None = None, orig: float | None = None) -> bool:
         kind = None if category is None else kind_for_category(category)
         fields = {"amount": amount, "description": description, "category": category, "kind": kind,
                   "created_at": created_at, "tags": tags, "note": note}
-        row = await self.get(user_id, rec_id) if (amount is not None or rate is not None) else None
+        row = await self.get(user_id, rec_id) if (amount is not None or rate is not None or orig is not None) else None
         if row and row.currency and row.orig_amount:
+            if orig is not None:  # another quantity: the total follows the rate
+                fields["orig_amount"], rate = orig, rate if rate is not None else row.rate
             if rate is not None:  # a corrected rate re-prices the original sum
                 fields["rate"] = rate
-                fields["amount"] = round(row.orig_amount * rate, 2)
+                fields["amount"] = round((orig if orig is not None else row.orig_amount) * rate, 2)
                 if row.currency == "USD":
                     fields["usd_rate"] = rate
             elif amount is not None and row.rate:  # a corrected total keeps the rate, adjusts the original sum
