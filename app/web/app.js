@@ -1698,6 +1698,18 @@ function openLimit(category, current, freeCats) {
 }
 
 /* ---------- clear history ---------- */
+function addHomeIcon() {
+  haptic("tap");
+  const add = () => { try { tg.addToHomeScreen(); } catch (e) { toast("Telegram на этом телефоне не умеет добавлять значок"); } };
+  if (!tg.checkHomeScreenStatus) return add();
+  tg.checkHomeScreenStatus(status => {
+    if (status === "unsupported") return toast("Telegram на этом телефоне не умеет добавлять значок");
+    if (status === "added") return toast("Значок уже на рабочем столе");
+    add();
+  });
+}
+if (tg && tg.onEvent) tg.onEvent("homeScreenAdded", () => toast("Значок добавлен на рабочий стол"));
+
 function openChatClear() {
   openSheet(sh => {
     sh.append(el("h3", "", "Очистить чат за сегодня"));
@@ -1806,7 +1818,11 @@ async function renderMore() {
 
   const tz = el("select"); st.timezones.forEach(z => tz.append(new Option(z.replace("_", " "), z))); tz.value = st.timezone;
   tz.onchange = async () => { try { await send("POST", "/api/settings", {timezone: tz.value}); toast("Часовой пояс сохранён"); refresh(true); } catch (e) { toast("Не получилось сохранить"); } };
+  // a shortcut on the phone's desktop: Telegram offers it from Bot API 8.0 on phones
+  const home = tg && tg.addToHomeScreen && tg.isVersionAtLeast("8.0")
+    ? linkSet("📲", "#0ea5e9", "Значок на рабочий стол", "Открывать приложение одним нажатием", addHomeIcon) : null;
   section("Приложение",
+    home,
     linkSet("🎨", "#ec4899", "Оформление", "Тема и цвета", openLook),
     setRow("🕒", "#64748b", "Часовой пояс", "", tz, "div"),
     st.role === "owner" ? linkSet("👥", "#6366f1", "Пользователи", "Кому открыт бот", openUsers) : null,
