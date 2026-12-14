@@ -39,3 +39,25 @@ async def test_balance_is_money_on_hand():
     await db.add(5, 5, "из копилки", "Из копилки", kind="unsave")
     assert await db.balance(5) == 93.0           # money moved to the piggy bank leaves the balance
     await db.close()
+
+
+def test_everyday_words_land_in_their_category():
+    from app.categories import categorize
+    for text, category in {"оплата квартиры": "Жильё", "дал жене": "Семья", "цветы жене": "Подарки", "мойка": "Машина",
+                           "бензин": "Машина", "такси": "Транспорт", "интернет": "Связь", "газировка": "Продукты",
+                           "газ": "Жильё", "замена масла": "Машина", "хачапури": "Кафе и рестораны",
+                           "мужская стрижка": "Красота и уход", "стиральный порошок": "Дом и быт",
+                           "штука": "Прочее"}.items():
+        assert categorize(text) == category, text
+
+
+async def test_a_correction_is_remembered_for_the_same_words():
+    from app.categories import apply_learned
+    db = Database(":memory:")
+    await db.connect()
+    rid = await db.add(5, 20, "видео с дрона", "Прочее")
+    await db.set_category(5, rid, "Развлечения")
+    learned = await db.learned(5)
+    assert apply_learned(parse_simple("Видео с дрона 30"), learned)[0].category == "Развлечения"
+    assert await db.learned(6) == {}
+    await db.close()

@@ -107,7 +107,7 @@ async def test_change_category_button(h):
     await bot.say("штука 5")
     rec = (await db.last(5, 1))[0]
     assert rec.category == "Прочее"
-    await bot.press(f"setc:{rec.id}:0")  # index 0 = Продукты
+    await bot.press(f"setn:{rec.id}:Продукты")
     assert (await db.get(5, rec.id)).category == "Продукты"
 
 
@@ -140,10 +140,10 @@ async def test_bonus_is_income_and_category_button_can_flip_kind(h):
     await bot.say("штука 5")
     rec = (await db.last(5, 1))[0]
     assert rec.kind == "expense"
-    await bot.press(f"setc:{rec.id}:11")  # last index = «Доход»
+    await bot.press(f"setn:{rec.id}:Доход")
     flipped = await db.get(5, rec.id)
     assert (flipped.kind, flipped.category) == ("income", "Доход")
-    await bot.press(f"setc:{rec.id}:0")   # back to Продукты
+    await bot.press(f"setn:{rec.id}:Продукты")   # back
     assert (await db.get(5, rec.id)).kind == "expense"
 
 
@@ -192,7 +192,7 @@ async def test_piggy_category_button_flips_record(h):
     bot, db = h
     await bot.say("штука 5")
     rec = (await db.last(5, 1))[0]
-    await bot.press(f"setc:{rec.id}:12")   # ALL_CATEGORIES has 11 entries; then Доход, Копилка, Из копилки
+    await bot.press(f"setn:{rec.id}:Копилка")
     assert (await db.get(5, rec.id)).kind == "saving"
 
 

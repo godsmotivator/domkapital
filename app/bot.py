@@ -19,12 +19,13 @@ from . import alerts, ask, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_url
 from . import chatlog, maincur
 from .api import make_app
-from .categories import UNSAVINGS, ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, apply_custom, find_category
+from .categories import (UNSAVINGS, ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, OTHER, SAVINGS, apply_custom, apply_learned,
+                         find_category, phrase_key)
 from .currencies import SYMBOLS
 from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
-from .llm import LLMClient
+from .llm import LLMClient, guess_unknown
 from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
@@ -171,6 +172,14 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         return [InlineKeyboardButton(text=f"↩️ {short}", callback_data=f"del:{rec_id}"),
                 InlineKeyboardButton(text="🏷 Категория", callback_data=f"cat:{rec_id}")]
 
+    async def category_keyboard(user_id: int, rec_id: int) -> InlineKeyboardMarkup:
+        btns = [InlineKeyboardButton(text={INCOME: "💰 "}.get(c, "🐷 " if c in EXTRA_CATEGORIES else "") + c,
+                                     callback_data=f"setn:{rec_id}:{c}")
+                for c in [*ALL_CATEGORIES, *EXTRA_CATEGORIES]]
+        btns += [InlineKeyboardButton(text=f"{c['icon']} {c['name']}", callback_data=f"setc:{rec_id}:c{c['id']}")
+                 for c in await db.categories(user_id)]
+        return InlineKeyboardMarkup(inline_keyboard=[btns[i:i + 2] for i in range(0, len(btns), 2)])
+
     async def budget_warning(user_id: int, category: str) -> str:
         limit = (await db.get_budgets(user_id)).get(category)
         if not limit:
@@ -214,6 +223,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         lines: list[str] = []
         rows: list[list[InlineKeyboardButton]] = []
         warnings: list[str] = []
+        unsure: list[tuple[int, str]] = []
+        known = await db.learned(uid)
         for e, c in zip(items, converted):
             when = now - timedelta(days=e.days_ago)
             rec_id = await db.add(uid, c.amount, e.description, e.category, when, e.kind,
@@ -231,6 +242,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             lines.append(f"{icon} {e.description} — {amount_txt} ({e.category}){day}")
             if len(rows) < 8:
                 rows.append(row_buttons(rec_id, e.description))
+            if e.kind == "expense" and e.category == OTHER and phrase_key(e.description) not in known:
+                unsure.append((rec_id, e.description))
             if e.kind == "expense":
                 w = await budget_warning(uid, e.category)
                 if w and w not in warnings:
@@ -247,6 +260,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             lines.append(" ".join(f"#{t}" for t in tags.split()) + (f" 📝 {note}" if note else ""))
         await msg.answer("\n".join(lines) + "".join(warnings),
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        if unsure:  # ask once rather than bury it in «Прочее»; the answer is remembered
+            rec_id, name = unsure[0]
+            await msg.answer(f"🤔 Не понял, куда записать «{name}». Выберите категорию — запомню.",
+                             reply_markup=await category_keyboard(uid, rec_id))
 
     def main_code() -> str:
         shown = VIEW.get()
@@ -323,7 +340,10 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not items:
             await msg.answer("Не нашёл сумм. Пример: «кофе 8», «такси 12 и продукты 64», «+50000 зарплата».")
             return
-        items = apply_custom(items, custom)
+        learned = await db.learned(acc())
+        items = apply_learned(apply_custom(items, custom), learned)
+        if llm and any(e.kind == "expense" and e.category == OTHER for e in items) and llm_allowed(acc()):
+            items = await guess_unknown(llm, items, [c["name"] for c in custom], learned)
         trip = await db.trip(acc())
         if trip and not repeat and any(e.kind == "expense" for e in items):
             items = extras.apply_trip(items, trip, text)
@@ -987,24 +1007,20 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         rec_id = int(cb.data.split(":", 1)[1])
         if await db.get(acc(), rec_id) is None:
             return await cb.answer("Запись не найдена")
-        btns = [InlineKeyboardButton(text={INCOME: "💰 "}.get(c, "🐷 " if c in EXTRA_CATEGORIES else "") + c,
-                                     callback_data=f"setc:{rec_id}:{i}")
-                for i, c in enumerate([*ALL_CATEGORIES, *EXTRA_CATEGORIES])]
-        btns += [InlineKeyboardButton(text=f"{c['icon']} {c['name']}", callback_data=f"setc:{rec_id}:c{c['id']}")
-                 for c in await db.categories(acc())]
-        kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
-        await cb.message.answer("Выберите категорию:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+        await cb.message.answer("Выберите категорию:", reply_markup=await category_keyboard(acc(), rec_id))
         await cb.answer()
 
-    @router.callback_query(F.data.startswith("setc:"))
+    @router.callback_query(F.data.startswith("setc:") | F.data.startswith("setn:"))
     async def set_category_cb(cb: CallbackQuery) -> None:
-        _, rec_id, idx = cb.data.split(":")
+        kind, rec_id, idx = cb.data.split(":", 2)
         try:
-            if idx.startswith("c"):  # the user's own category, by id
+            if kind == "setc" and idx.startswith("c"):  # the user's own category, by id
                 cat = next(c["name"] for c in await db.categories(acc()) if c["id"] == int(idx[1:]))
-            else:
-                cat = [*ALL_CATEGORIES, *EXTRA_CATEGORIES][int(idx)]
-        except (ValueError, IndexError, StopIteration, RuntimeError):
+            elif kind == "setn" and idx in [*ALL_CATEGORIES, *EXTRA_CATEGORIES]:
+                cat = idx
+            else:  # a button from before the list of categories changed
+                return await cb.answer("Список обновился: нажмите «Категория» ещё раз")
+        except (ValueError, StopIteration, RuntimeError):
             return await cb.answer()
         row = await db.get(acc(), int(rec_id))
         if row is None or not await db.set_category(acc(), row.id, cat):

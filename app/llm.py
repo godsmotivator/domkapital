@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import logging
 
+from dataclasses import replace
+
 import httpx
 
-from .categories import ALL_CATEGORIES, INCOME, OTHER, SAVINGS, UNSAVINGS
+from .categories import ALL_CATEGORIES, INCOME, OTHER, SAVINGS, UNSAVINGS, categorize, phrase_key
 from .currencies import SYMBOLS, crypto_named
 from .parser import Expense
 
@@ -21,6 +23,9 @@ SYSTEM_PROMPT = (
     "2) kind=income для доходов: зарплата, аванс, премия, бонус, получил, пришло, перевод мне, возврат, кэшбэк, подработка. "
     'Для дохода category="' + INCOME + '". Все остальные суммы это kind=expense. '
     "3) Категории расходов: " + ", ".join(ALL_CATEGORIES) + ". "
+    "Семья: деньги жене, родным, детям. Машина: бензин, парковка, мойка, ремонт авто, штрафы. Транспорт: такси и общественный. "
+    "Жильё: аренда и коммуналка. Дом и быт: хозтовары, посуда, мебель, ремонт. Красота и уход: стрижка, косметика, гигиена. "
+    "Связь: телефон и интернет. «Прочее» только когда ничего не подходит. "
     "4) days_ago: сегодня 0, вчера 1, позавчера 2. "
     "5) Числа переводи в цифры: «три пять» после товара = 3.5, «сто сорок два двадцать один» = 142.21, «50 тысяч» = 50000, «полторы тысячи» = 1500, «5к» = 5000, «пятьсот» = 500. "
     "6) Сумма положительное число, description короткое и без глаголов. "
@@ -151,5 +156,26 @@ def parse_llm_json(content: str, extra_categories: list[str] | None = None) -> l
             out.append(Expense(amount, desc, UNSAVINGS, "unsave", days_ago, **extra))
         else:
             cat = item.get("category")
-            out.append(Expense(amount, desc, cat if cat in valid else OTHER, "expense", days_ago, **extra))
+            if cat not in valid or cat == OTHER:
+                cat = categorize(desc)
+            out.append(Expense(amount, desc, cat, "expense", days_ago, **extra))
+    return out
+
+
+async def guess_unknown(llm, items: list, custom: list[str], learned: dict[str, str]) -> list:
+    """Ask the model about expenses no word list recognised; on any trouble they stay as they are."""
+    unknown = [i for i, e in enumerate(items)
+               if e.kind == "expense" and e.category == OTHER and phrase_key(e.description) not in learned]
+    if not unknown:
+        return items
+    try:
+        found = await llm.parse_expenses(", ".join(f"{items[i].description} {items[i].amount:g}" for i in unknown), custom)
+    except Exception as e:  # network, limits, bad answer
+        log.warning("category guess failed: %s", e)
+        return items
+    out = list(items)
+    if len(found) == len(unknown):
+        for i, guess in zip(unknown, found):
+            if guess.kind == "expense" and guess.category != OTHER:
+                out[i] = replace(out[i], category=guess.category)
     return out

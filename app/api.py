@@ -26,11 +26,12 @@ from . import maincur
 from . import alerts, bills, debts, extras, shopchat, shopping
 from .access import INVITE_DAYS, MODES, Access, app_path
 from .categories import OTHER, categorize, match_custom
-from .categories import ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, kind_for_category
+from .categories import (ALL_CATEGORIES, EXTRA_CATEGORIES, INCOME, SAVINGS, UNSAVINGS, apply_custom, apply_learned,
+                         kind_for_category)
 from .currencies import CRYPTO, NAMES, SYMBOLS
 from .config import Settings
 from .db import Database, Row
-from .llm import LLMClient
+from .llm import LLMClient, guess_unknown
 from .parser import parse_simple
 from .recurring import create_rules, describe, parse_command, rule_from_record, run_due
 from .tags import extract_meta, normalize_tags
@@ -390,7 +391,11 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
                     return web.json_response({"error": "parse_failed"}, status=422)
             if not items:
                 return web.json_response({"error": "no_amounts"}, status=422)
-            items = apply_custom(items, custom)
+            learned = await db.learned(uid)
+            items = apply_learned(apply_custom(items, custom), learned)
+            if llm and any(e.kind == "expense" and e.category == OTHER for e in items) \
+                    and llm_minute.allow(uid) and llm_day.allow(uid):
+                items = await guess_unknown(llm, items, [c["name"] for c in custom], learned)
             now = datetime.now(timezone.utc)
             main = await db.main_currency(uid)
             if repeat:

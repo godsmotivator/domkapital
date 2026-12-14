@@ -10,7 +10,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from .categories import OTHER, kind_for_category
+from .categories import OTHER, kind_for_category, phrase_key
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS expenses (
@@ -102,6 +102,12 @@ CREATE TABLE IF NOT EXISTS goals (
     amount REAL NOT NULL,
     currency TEXT,
     due_date TEXT
+);
+CREATE TABLE IF NOT EXISTS learned (
+    user_id INTEGER NOT NULL,
+    phrase TEXT NOT NULL,
+    category TEXT NOT NULL,
+    PRIMARY KEY (user_id, phrase)
 );
 CREATE TABLE IF NOT EXISTS chat_log (
     chat_id INTEGER NOT NULL,
@@ -296,7 +302,23 @@ class Database:
         await self.conn.commit()
         if cur.rowcount and kind in ("saving", "unsave"):
             await self._fill_usd_rate(user_id, rec_id)
+        if cur.rowcount and kind == "expense":
+            await self._learn(user_id, rec_id, category)
         return cur.rowcount > 0
+
+    # --- corrections of categories: the next record with the same words gets the chosen one
+    async def _learn(self, user_id: int, rec_id: int, category: str) -> None:
+        row = await self.get(user_id, rec_id)
+        phrase = phrase_key(row.description) if row else ""
+        if not phrase or phrase == phrase_key(category):
+            return
+        await self.conn.execute("INSERT OR REPLACE INTO learned(user_id, phrase, category) VALUES (?,?,?)",
+                                (user_id, phrase, category))
+        await self.conn.commit()
+
+    async def learned(self, user_id: int) -> dict[str, str]:
+        cur = await self.conn.execute("SELECT phrase, category FROM learned WHERE user_id=?", (user_id,))
+        return {p: c for p, c in await cur.fetchall()}
 
     # --- statistics ----------------------------------------------------------
     async def stats(self, user_id: int, since_iso: str, until_iso: str = "9999-12-31",
@@ -578,7 +600,7 @@ class Database:
         await self.conn.execute("UPDATE categories SET name=?, icon=?, keywords=? WHERE id=?",
                                 (name, icon, keywords, cat_id))
         if row[0] != name:
-            for table in ("expenses", "trash", "recurring", "budgets", "bills"):
+            for table in ("expenses", "trash", "recurring", "budgets", "bills", "learned"):
                 await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
                                         (name, user_id, row[0]))
         await self.conn.commit()
@@ -594,6 +616,7 @@ class Database:
             await self.conn.execute(f"UPDATE {table} SET category=? WHERE user_id=? AND category=?",
                                     (OTHER, user_id, row[0]))
         await self.conn.execute("DELETE FROM budgets WHERE user_id=? AND category=?", (user_id, row[0]))
+        await self.conn.execute("DELETE FROM learned WHERE user_id=? AND category=?", (user_id, row[0]))
         await self.conn.execute("DELETE FROM categories WHERE id=?", (cat_id,))
         await self.conn.commit()
         return True
@@ -1016,6 +1039,8 @@ class Database:
         await self.conn.commit()
         if cur.rowcount and kind in ("saving", "unsave"):
             await self._fill_usd_rate(user_id, rec_id)
+        if cur.rowcount and kind == "expense":
+            await self._learn(user_id, rec_id, category)
         return cur.rowcount > 0
 
     # --- export --------------------------------------------------------------
