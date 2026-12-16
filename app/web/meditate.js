@@ -19,9 +19,11 @@ window.PathMeditation = (() => {
   const BREATH = {box: [["Вдох", 4], ["Держим", 4], ["Выдох", 4], ["Держим", 4]], calm: [["Вдох", 4], ["Выдох", 6]],
     sleep: [["Вдох", 4], ["Держим", 7], ["Выдох", 8]]};
   const MOODS = [["1", "😣"], ["2", "😕"], ["3", "😐"], ["4", "🙂"], ["5", "😌"]];
-  const PRESETS = [["☀️ Утро", {minutes: 10, bell: "bowl", interval: "0", sound: "none", breath: "box", ending: 3, prepare: 10}],
-    ["⚡ Пауза", {minutes: 3, bell: "chime", interval: "0", sound: "none", breath: "calm", ending: 1, prepare: 0}],
-    ["🌙 Ко сну", {minutes: 15, bell: "bowl", interval: "0", sound: "rain", breath: "sleep", ending: 1, prepare: 30}]];
+  const PRESETS = [
+    ["☀️", "Утро", "10 мин · квадрат", {minutes: 10, bell: "bowl", interval: "0", sound: "none", breath: "box", ending: 3, prepare: 10}],
+    ["⚡", "Пауза", "3 мин · 4-6", {minutes: 3, bell: "chime", interval: "0", sound: "none", breath: "calm", ending: 1, prepare: 0}],
+    ["🌙", "Ко сну", "15 мин · дождь", {minutes: 15, bell: "bowl", interval: "0", sound: "rain", breath: "sleep", ending: 1, prepare: 30}]];
+  const MINUTES = CHOICES.minutes.map(c => c[0]);
 
   const pick = {minutes: 10, bell: "bowl", prepare: 10, interval: "0", ending: 3, sound: "none", breath: "none"};
   try {
@@ -30,7 +32,7 @@ window.PathMeditation = (() => {
   } catch (e) {}
   const keep = () => { try { localStorage.setItem("meditation", JSON.stringify(pick)); } catch (e) {} };
 
-  let data = null, box = null;
+  let data = null, box = null, page = "sit";
 
   function button(cls, text, onclick) { const b = el("button", cls, text); b.type = "button"; b.onclick = onclick; return b; }
   const shape = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
@@ -206,19 +208,8 @@ window.PathMeditation = (() => {
     draw();
   }
 
-  function chips(key) {
-    const row = el("div", "m-row");
-    for (const [value, title] of CHOICES[key])
-      row.append(button("p-chip" + (pick[key] === value ? " on" : ""), title, () => {
-        pick[key] = value; keep(); haptic("tap");
-        if (key === "bell") strike(value);
-        draw();
-      }));
-    return [el("div", "label", TITLES[key]), row];
-  }
-
   function bellCard() {
-    const bell = data.bell, card = el("div", "p-card p-set"), head = el("div", "p-sethead");
+    const bell = data.bell, card = el("div", "p-card p-set m-soft"), head = el("div", "p-sethead");
     const toggle = button("p-toggle" + (bell.on ? " on" : ""), "", () => change("PATCH", "/api/path/bell", {on: !bell.on}));
     toggle.setAttribute("aria-label", "колокол осознанности");
     toggle.append(el("i"));
@@ -247,33 +238,84 @@ window.PathMeditation = (() => {
     return card;
   }
 
-  function draw() {
-    if (!box || !box.isConnected || !data) return;
-    const y = window.scrollY;
-    box.replaceChildren();
-    const card = el("div", "m-bowlcard");
-    const share = data.level_to ? (data.drops - data.level_from) / (data.level_to - data.level_from) : 1;
-    const b = bowl(share, () => { strike(pick.bell); ripple(b); haptic("tap"); });
-    card.append(b, el("div", "m-level", data.level),
-      el("div", "m-small", data.drops + " " + word(data.drops, "капля", "капли", "капель") + " в чаше" + (data.level_to ? " · до «" + data.next_level + "» ещё " + (data.level_to - data.drops) : "")),
-      el("div", "m-small", "Минута практики или ответ на колокол — одна капля. Коснитесь чаши, чтобы услышать её."));
+  const matches = set => Object.keys(set).every(k => pick[k] === set[k]);
+  const dayText = d => Number(d.slice(8)) + "." + d.slice(5, 7);
+  const spent = s => Math.max(1, Math.round(s / 60)) + " мин";
+
+  function choose(key) {
+    openSheet(sh => {
+      sh.append(el("h3", "", TITLES[key]));
+      for (const [value, title] of CHOICES[key]) {
+        const on = pick[key] === value, row = button("m-opt" + (on ? " on" : ""), "", () => {
+          pick[key] = value; keep(); haptic("tap");
+          if (key === "bell") strike(value);
+          if (key === "sound" && value !== "none") setTimeout(background(value), 2500);   // a short taste of it
+          closeSheet(); draw();
+        });
+        row.append(el("span", "", title), el("b", "", on ? "✓" : ""));
+        sh.append(row);
+      }
+    });
+  }
+
+  function levelLine() {
+    const wrap = el("div", "m-levelline"), track = el("div", "m-track"), fill = el("i");
+    fill.style.width = (data.level_to ? (data.drops - data.level_from) / (data.level_to - data.level_from) * 100 : 100) + "%";
+    track.append(fill);
+    wrap.append(el("div", "", data.level + " · " + data.drops + " " + word(data.drops, "капля", "капли", "капель")
+      + (data.level_to ? " · до «" + data.next_level + "» " + (data.level_to - data.drops) : "")), track);
+    return wrap;
+  }
+
+  /* everything needed to begin fits on one screen; the details hide behind rows */
+  function drawSit() {
+    const card = el("div", "m-hero");
+    const b = bowl(data.level_to ? (data.drops - data.level_from) / (data.level_to - data.level_from) : 1,
+      () => { strike(pick.bell); ripple(b); haptic("tap"); });
+    const at = MINUTES.indexOf(pick.minutes);
+    const step = by => {
+      const next = MINUTES[at + by];
+      if (next === undefined) return;
+      pick.minutes = next; keep(); haptic("tap"); draw();
+    };
+    const less = button("m-step", "−", () => step(-1)), more = button("m-step", "+", () => step(1)), time = el("div", "m-dial");
+    less.setAttribute("aria-label", "меньше"); more.setAttribute("aria-label", "больше");
+    less.disabled = at === 0; more.disabled = at === MINUTES.length - 1;
+    time.append(el("b", "", String(pick.minutes)), el("span", "", word(pick.minutes, "минута", "минуты", "минут")));
+    const dial = el("div", "m-dialrow");
+    dial.append(less, time, more);
+    card.append(b, dial, button("m-go", "Начать", start), levelLine());
     box.append(card);
 
-    const presets = el("div", "m-row");
-    for (const [title, set] of PRESETS) presets.append(button("p-chip", title, () => { Object.assign(pick, set); keep(); haptic("tap"); draw(); }));
-    box.append(el("div", "label", "Готовые настрои"), presets, ...chips("minutes"),
-      button("btn m-start", "🧘 Начать · " + pick.minutes + " мин", start));
-    for (const key of ["bell", "interval", "sound", "breath", "prepare", "ending"]) box.append(...chips(key));
-    box.append(el("div", "hint", "Во время практики не блокируйте телефон и не сворачивайте приложение, иначе звук остановится."
-      + (data.calm_habit ? " Практика засчитывается в привычку «Тишина или дыхание»." : "")));
+    const presets = el("div", "m-presets");
+    for (const [icon, name, hint, set] of PRESETS) {
+      const tile = button("m-preset" + (matches(set) ? " on" : ""), "", () => { Object.assign(pick, set); keep(); haptic("tap"); draw(); });
+      tile.append(el("i", "", icon), el("b", "", name), el("span", "", hint));
+      presets.append(tile);
+    }
+    box.append(presets);
 
-    box.append(el("div", "label", "В течение дня"), bellCard(), el("div", "label", "Мой дневник тишины"));
+    const list = el("div", "m-list");
+    for (const key of ["bell", "sound", "breath", "interval", "prepare", "ending"]) {
+      const row = button("m-item", "", () => choose(key));
+      const value = CHOICES[key].find(c => c[0] === pick[key])[1];
+      row.append(el("span", "", key === "interval" ? "Сигналы по ходу" : TITLES[key]), el("b", "", value + "  ›"));
+      list.append(row);
+    }
+    box.append(list, el("div", "hint m-foot", "Не блокируйте телефон во время практики, иначе звук остановится."
+      + (data.calm_habit ? " Она засчитается в привычку «Тишина или дыхание»." : "")));
+  }
+
+  function drawDiary() {
+    const top = el("div", "m-hero m-slim");
+    top.append(levelLine());
+    box.append(top);
     const tiles = el("div", "p-tiles");
     for (const [v, t] of [[data.minutes, "минут всего"], [data.sessions, word(data.sessions, "практика", "практики", "практик")], [data.streak, "дней подряд"], [data.best, "рекорд, дней"]]) {
-      const tile = el("div", "p-tile"); tile.append(el("b", "", String(v)), el("span", "", t)); tiles.append(tile);
+      const tile = el("div", "p-tile m-soft"); tile.append(el("b", "", String(v)), el("span", "", t)); tiles.append(tile);
     }
     box.append(tiles);
-    const chart = el("div", "p-card"), bars = el("div", "p-bars"), most = Math.max(1, ...data.week.map(d => d.minutes));
+    const chart = el("div", "p-card m-soft"), bars = el("div", "p-bars"), most = Math.max(1, ...data.week.map(d => d.minutes));
     for (const d of data.week) {
       const col = el("div", "p-bar"), i = el("i"), stem = el("div", "p-stem");
       i.style.height = d.minutes / most * 100 + "%"; stem.append(i);
@@ -281,24 +323,35 @@ window.PathMeditation = (() => {
         el("span", "", WEEK[(new Date(d.day + "T00:00:00Z").getUTCDay() + 6) % 7]));
       bars.append(col);
     }
-    chart.append(bars); box.append(chart);
-    if (data.recent.length) {
-      const log = el("div", "p-card");
-      for (const s of data.recent) {
-        const line = button("m-log", "", () => openSheet(sh => {
-          sh.append(el("h3", "", "Практика " + Number(s.day.slice(8)) + "." + s.day.slice(5, 7) + " в " + s.time),
-            el("div", "p-sub", s.note || "Без заметки"),
-            button("btn ghost", "Удалить запись", async () => { if (await change("DELETE", "/api/path/session?id=" + s.id)) closeSheet(); }),
-            button("btn ghost", "Закрыть", closeSheet));
-        }));
-        const left = el("div");
-        left.append(el("div", "", Number(s.day.slice(8)) + "." + s.day.slice(5, 7) + " · " + s.time + " · " + Math.max(1, Math.round(s.seconds / 60)) + " мин"));
-        if (s.note) left.append(el("div", "p-sub", s.note));
-        line.append(left, el("span", "", s.mood ? MOODS[s.mood - 1][1] : ""));
-        log.append(line);
-      }
-      box.append(log);
+    chart.append(el("div", "p-sub", "Минуты за неделю"), bars); box.append(chart);
+    if (!data.recent.length) return box.append(el("div", "empty", "Здесь появятся ваши практики."));
+    const log = el("div", "m-list");
+    for (const s of data.recent) {
+      const line = button("m-log", "", () => openSheet(sh => {
+        sh.append(el("h3", "", "Практика " + dayText(s.day) + " в " + s.time), el("div", "p-sub", s.note || "Без заметки"),
+          button("btn ghost", "Удалить запись", async () => { if (await change("DELETE", "/api/path/session?id=" + s.id)) closeSheet(); }),
+          button("btn ghost", "Закрыть", closeSheet));
+      }));
+      const left = el("div");
+      left.append(el("div", "", dayText(s.day) + " · " + s.time + " · " + spent(s.seconds)));
+      if (s.note) left.append(el("div", "p-sub", s.note));
+      line.append(left, el("span", "", s.mood ? MOODS[s.mood - 1][1] : ""));
+      log.append(line);
     }
+    box.append(log);
+  }
+
+  function draw() {
+    if (!box || !box.isConnected || !data) return;
+    const y = window.scrollY;
+    box.replaceChildren();
+    const tabs = el("div", "seg m-tabs");
+    for (const [k, t] of [["sit", "Практика"], ["bell", data.bell.on ? "Колокол •" : "Колокол"], ["diary", "Дневник"]])
+      tabs.append(button(page === k ? "on" : "", t, () => { page = k; haptic("tap"); draw(); window.scrollTo(0, 0); }));
+    box.append(tabs);
+    if (page === "sit") drawSit();
+    else if (page === "bell") box.append(bellCard());
+    else drawDiary();
     window.scrollTo(0, y);
   }
 
