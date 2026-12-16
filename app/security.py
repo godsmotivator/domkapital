@@ -53,12 +53,13 @@ def _source(text: str) -> str:
 
 
 def content_policy(web_dir: Path) -> str:
-    """The page may run only our two scripts (pinned by hash) and Telegram's, and talk only to us."""
+    """The page may run only our own scripts (pinned by hash) and Telegram's, and talk only to us."""
     boot = (web_dir / "boot.html").read_text(encoding="utf-8").split("<script>", 1)[1].split("</script>", 1)[0]
     app = (web_dir / "app.js").read_text(encoding="utf-8")
+    path = (web_dir / "path.js").read_text(encoding="utf-8")
     return "; ".join([
         "default-src 'none'",
-        f"script-src {_source(boot)} {_source(app)} https://telegram.org/js/telegram-web-app.js",
+        f"script-src {_source(boot)} {_source(app)} {_source(path)} https://telegram.org/js/telegram-web-app.js",
         "style-src 'unsafe-inline'",
         "img-src 'self' data:",
         "connect-src 'self'",

@@ -18,6 +18,7 @@
   const style = document.createElement("style"); style.textContent = a.css; document.head.append(style);
   document.body.innerHTML = a.html;
   const script = document.createElement("script"); script.textContent = a.js; document.body.append(script);
+  if (a.extra) { const more = document.createElement("script"); more.textContent = a.extra; document.body.append(more); }
 })();
 </script>
 </body>

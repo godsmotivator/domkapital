@@ -26,6 +26,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
 from .llm import LLMClient, guess_unknown
+from .mypath import chat as path_chat
 from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
@@ -80,6 +81,7 @@ HELP = (
     "/debts — долги (пример: «дал в долг Гиоргию 100 до пятницы», «занял у Нино 200»)\n"
     "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
     "/users — пригласить или отключить людей (только владелец)\n"
+    "/path — «Мой путь»: привычки для здоровья, энергии и денег («сделал зарядку»)\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -287,6 +289,15 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if len(text) > MAX_TEXT:
             await msg.answer(f"Слишком длинное сообщение. Уложитесь в {MAX_TEXT} знаков.")
             return
+        try:  # «Мой путь» takes only whole habit phrases; a fault there must never stop the money records
+            text = await path.take(msg, text)
+        except Exception:
+            log.exception("«Мой путь» failed, the message goes to the money records")
+        if text is None:
+            return
+        await handle_money(msg, text, check=True)
+
+    async def handle_money(msg: Message, text: str, check: bool = False) -> None:
         clean, tags, note = extract_meta(text)
         today = await bills.today_of(db, settings.timezone, acc())
         special = extras.parse(normalize_numbers(text))
@@ -325,6 +336,13 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         repeat = parse_command(clean)
         if repeat:
             clean = repeat[2]
+        if check and not repeat:  # «отжался 30 раз» is asked about, not written as spending
+            try:
+                clean = await path.check(msg, clean)
+            except Exception:
+                log.exception("«Мой путь» could not check a message")
+            if not clean:
+                return
         custom = await db.categories(acc())
         items = parse_simple(clean)
         if items is None and llm and clean:
@@ -1027,6 +1045,9 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
             return await cb.answer("Запись не найдена")
         await cb.message.edit_text(f"🏷 {row.description} — {money(row.amount)} → {cat}")
         await cb.answer("Категория изменена")
+
+    path = path_chat.PathChat(db, settings, acc)
+    path_chat.register(router, path, handle_money)
 
     # --- voice and text --------------------------------------------------------
     @router.message(F.voice)

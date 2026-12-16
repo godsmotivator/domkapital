@@ -32,6 +32,7 @@ from .currencies import CRYPTO, NAMES, SYMBOLS
 from .config import Settings
 from .db import Database, Row
 from .llm import LLMClient, guess_unknown
+from .mypath import web as path_web
 from .parser import parse_simple
 from .recurring import create_rules, describe, parse_command, rule_from_record, run_due
 from .tags import extract_meta, normalize_tags
@@ -179,6 +180,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         resp.headers["Server"] = "web"
 
     routes = web.RouteTableDef()
+    path_web.register(routes, db, settings, rates)  # «Мой путь»
 
     # The bare domain has no page. The app sits at an unguessable path and even there is an empty
     # shell: its code is handed out only after Telegram's signature of an invited user is checked.
@@ -197,7 +199,8 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         return web.json_response({
             "html": re.sub(r"<script[^>]*>.*?</script>", "", body, flags=re.DOTALL),
             "css": (WEB_DIR / "style.css").read_text(encoding="utf-8"),
-            "js": (WEB_DIR / "app.js").read_text(encoding="utf-8")})
+            "js": (WEB_DIR / "app.js").read_text(encoding="utf-8"),
+            "extra": (WEB_DIR / "path.js").read_text(encoding="utf-8")})
 
     @routes.get("/healthz")
     async def health(request: web.Request):
