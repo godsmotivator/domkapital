@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import re
 
+from .categories import categorize
+
 MAX_NAME, MAX_ITEMS = 80, 100
 _SHOW = re.compile(r"^(?:покажи )?(?:список(?: покупок)?|покупки|что купить)[\s.?!]*$", re.IGNORECASE)
-_EXPLICIT = re.compile(r"^(?:добавь |запиши )?(?:в список(?: покупок)?|в покупки|список покупок)\s*[:\-—,]?\s+(?P<rest>.+)$",
+# a bare «список, …» too, as it is said aloud; «список оплат» and «список долгов» are other lists
+_EXPLICIT = re.compile(r"^(?:добавь |запиши )?(?:в список(?: покупок)?|в покупки|список(?: покупок)?)\s*[:\-—,.]?\s+"
+                       r"(?!оплат|долг|дат|дел\b|команд|категор|привыч|расход|трат|доход)(?P<rest>.+)$",
                        re.IGNORECASE | re.DOTALL)
 _BUY = re.compile(r"^(?:надо |нужно )?купить\s*[:\-—]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
 
@@ -41,6 +45,20 @@ def looks_like_list(text: str) -> list[str] | None:
     return None if priced else names
 
 
+_GOODS = ("Продукты", "Дом и быт", "Красота и уход")
+_VERB = re.compile(r"(?:[аиеуя]л[аи]?|[аиеуя]ть)(?:ся|сь)?(?![а-яё])", re.IGNORECASE)
+
+
+def goods(text: str) -> list[str] | None:
+    """«зелень, томатная паста»: two or more things one buys in a shop, no prices and nothing being told."""
+    names = split_items(text)
+    if len(names) < 2 or "?" in text or _VERB.search(text):
+        return None
+    if any(len(n.split()) > 4 or _MONEY.search(_QUANTITY.sub(" ", n)) or categorize(n) not in _GOODS for n in names):
+        return None
+    return names
+
+
 def parse(text: str) -> list[str] | None:
     """Items to add, [] to show the list, None when the message is about something else."""
     text = text.strip()
@@ -53,4 +71,4 @@ def parse(text: str) -> list[str] | None:
     # «купить молоко 5» may well be an expense or a plan with a price: leave numbers alone
     if found and not any(c.isdigit() for c in found["rest"]):
         return split_items(found["rest"]) or None
-    return looks_like_list(text)
+    return looks_like_list(text) or goods(text)

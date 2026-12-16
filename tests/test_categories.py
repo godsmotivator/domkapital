@@ -61,3 +61,13 @@ async def test_a_correction_is_remembered_for_the_same_words():
     assert apply_learned(parse_simple("Видео с дрона 30"), learned)[0].category == "Развлечения"
     assert await db.learned(6) == {}
     await db.close()
+
+
+def test_a_dictated_shopping_list_is_understood():
+    from app import shopping
+    assert shopping.parse("Список. Зелень и томатная паста.") == ["Зелень", "томатная паста"]
+    assert shopping.parse("Зелень, томатная паста.") == ["Зелень", "томатная паста"]
+    assert shopping.parse("список молоко") == ["молоко"]
+    for other in ("список оплат", "кофе 8", "выпил воду, поел фрукты", "зелень", "привет, как дела",
+                  "такси, кино"):
+        assert not shopping.parse(other), other
