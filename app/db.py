@@ -11,6 +11,7 @@ from pathlib import Path
 import aiosqlite
 
 from .categories import OTHER, kind_for_category, phrase_key
+from .mypath.meditation import SCHEMA as MEDITATION_SCHEMA
 from .mypath.store import SCHEMA as PATH_SCHEMA, migrate as migrate_path
 
 SCHEMA = """
@@ -223,6 +224,7 @@ class Database:
         await self._conn.executescript(SCHEMA)
         await self._conn.executescript(PATH_SCHEMA)  # «Мой путь»: its own tables only
         await migrate_path(self._conn)
+        await self._conn.executescript(MEDITATION_SCHEMA)
         # migration: databases created by v1 have no `kind` column
         cur = await self._conn.execute("PRAGMA table_info(expenses)")
         cols = [r[1] for r in await cur.fetchall()]

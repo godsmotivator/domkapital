@@ -354,3 +354,60 @@ async def test_habit_settings_are_checked(client):  # noqa: F811
     assert (await c.patch("/api/path/settings", json={"evening": "late"}, headers=H())).status == 400
     state = await (await c.get("/api/path", headers=H())).json()
     assert state["morning"] == "07:30" and state["habits"][0]["skipped"] and len(state["summary"]["history"]) == 119
+
+
+# --- meditation and the mindfulness bell ----------------------------------------------------
+def test_bell_times():
+    from app.mypath import meditation
+    day = date(2026, 12, 16)
+    bell = {**meditation.BELL, "on": 1, "count": 4}
+    times = meditation.bell_times(bell, 5, day)
+    assert times == meditation.bell_times(bell, 5, day) and len(times) == 4
+    assert all(600 <= t <= 1200 for t in times) and times != meditation.bell_times(bell, 5, day + timedelta(days=1))
+    assert meditation.bell_times({**bell, "mode": "every", "every": 120}, 5, day) == [600, 720, 840, 960, 1080, 1200]
+    assert meditation.bell_times({**bell, "days": "1101111"}, 5, day) == []
+
+
+async def test_bell_rings_once_and_is_answered(h):  # noqa: F811
+    from aiogram.methods import DeleteMessage
+
+    from app.mypath import meditation
+    bot, db = h
+    await meditation.set_bell(db, USER.id, on=1, mode="every", every=60, start="10:00", finish="20:00")
+    settings = bot_settings()
+
+    def at(hour, minute=0):
+        return datetime(2026, 12, 16, hour, minute, tzinfo=timezone(timedelta(hours=4)))
+
+    for moment in (at(9, 59), at(10), at(10, 1), at(10, 30)):
+        await send_reminders(bot.bot, db, settings, moment)
+    assert len([t for t in bot.session.texts() if t.startswith("🔔")]) == 1
+    await send_reminders(bot.bot, db, settings, at(11))
+    assert any(isinstance(c, DeleteMessage) for c in bot.session.calls)       # the old bell is tidied away
+    today = datetime.now(timezone(timedelta(hours=4))).date()
+    await bot.press(f"pw:here:{today.isoformat()}")
+    assert (await meditation.view(db, USER.id, today))["drops"] == 1
+    await bot.press("pw:belloff")
+    before = len(bot.session.texts())
+    await send_reminders(bot.bot, db, settings, at(12))
+    assert len(bot.session.texts()) == before
+
+
+async def test_sessions_over_the_api(client):  # noqa: F811
+    c, db = client
+    hid = (await (await c.post("/api/path/habit", json={"slug": "calm"}, headers=H())).json())["id"]
+    sid = (await (await c.post("/api/path/session", json={"seconds": 600}, headers=H())).json())["id"]
+    assert (await c.patch("/api/path/session", json={"id": sid, "mood": 5, "note": "тихо"}, headers=H())).status == 200
+    state = await (await c.get("/api/path/meditation", headers=H())).json()
+    assert state["minutes"] == 10 and state["drops"] == 10 and state["streak"] == 1 and state["calm_habit"]
+    assert state["recent"][0]["mood"] == 5 and state["recent"][0]["note"] == "тихо"
+    assert (await (await c.get("/api/path", headers=H())).json())["habits"][0]["done"]     # the habit counts it
+    assert hid
+    for url, bad in (("/api/path/session", {"seconds": 5}), ("/api/path/session", {"seconds": "nan"})):
+        assert (await c.post(url, json=bad, headers=H())).status == 400
+    for bad in ({"mode": "x"}, {"count": 99}, {"start": "25:00"}, {"days": "0"}):
+        assert (await c.patch("/api/path/bell", json=bad, headers=H())).status == 400
+    assert (await c.patch("/api/path/bell", json={"on": True, "count": 6}, headers=H())).status == 200
+    assert (await (await c.get("/api/path/meditation", headers=H())).json())["bell"]["count"] == 6
+    assert (await c.delete(f"/api/path/session?id={sid}", headers=H())).status == 200
+    assert (await c.delete(f"/api/path/session?id={sid}", headers=H())).status == 404

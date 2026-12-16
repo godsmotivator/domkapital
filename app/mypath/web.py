@@ -13,7 +13,7 @@ from aiohttp import web
 from .. import maincur
 from ..currencies import SYMBOLS
 from ..tz import user_tz
-from . import stats, store
+from . import meditation, stats, store
 from .catalog import CATALOG, COLORS, GROUPS, LOOK, PARTS
 
 BACK_DAYS, CALENDAR_DAYS = 31, 35
@@ -227,4 +227,69 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
             await store.set_setting(db, me, "morning", morning)
         if evening is not None:
             await store.set_setting(db, me, "evening", evening)
+        return web.json_response({"ok": True})
+
+    # --- meditation -----------------------------------------------------------
+    async def meditation_state(request: web.Request) -> dict:
+        me = request["me"]
+        today, tz = await today_of(request["uid"])
+        bell = await meditation.bell_of(db, me)
+        bell.pop("message_id")
+        now = datetime.now(timezone.utc).astimezone(tz)
+        times = meditation.bell_times(bell, me, today) if bell["on"] else []
+        calm = next((h for h in await store.habits(db, me) if h["slug"] == "calm"), None)
+        data = await meditation.view(db, me, today)
+        for s in data["recent"]:
+            s["time"] = datetime.fromisoformat(s.pop("at")).astimezone(tz).strftime("%H:%M")
+        return {**data, "today": today.isoformat(), "bell": {**bell, "on": bool(bell["on"])},
+                "left": sum(t > now.hour * 60 + now.minute for t in times), "calm_habit": bool(calm)}
+
+    @routes.get("/api/path/meditation")
+    async def meditation_get(request: web.Request):
+        return web.json_response(await meditation_state(request))
+
+    @routes.post("/api/path/session")
+    async def session(request: web.Request):
+        body = await body_of(request)
+        seconds = int(_number(body.get("seconds"), meditation.MIN_SECONDS, meditation.MAX_SECONDS))
+        me = request["me"]
+        today, _ = await today_of(request["uid"])
+        sid = await meditation.add_session(db, me, today, seconds, meditation.now_utc())
+        calm = next((h for h in await store.habits(db, me) if h["slug"] == "calm"), None)
+        if calm:   # the sitting counts for the habit too
+            await store.apply_mark(db, me, calm, today, max(1, round(seconds / 60)))
+        return web.json_response({"id": sid})
+
+    @routes.patch("/api/path/session")
+    async def session_mood(request: web.Request):
+        body = await body_of(request)
+        ok = await meditation.rate_session(db, request["me"], _id(body.get("id")),
+                                           int(_number(body.get("mood", 0), 0, 5)), _text(body.get("note"), 200))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.delete("/api/path/session")
+    async def session_delete(request: web.Request):
+        ok = await meditation.delete_session(db, request["me"], _id(request.query.get("id")))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.patch("/api/path/bell")
+    async def bell(request: web.Request):
+        body = await body_of(request)
+        fields: dict = {}
+        if "on" in body:
+            fields["on"] = int(bool(body["on"]))
+        if "mode" in body:
+            if body["mode"] not in ("random", "every"):
+                raise ValueError("bad mode")
+            fields["mode"] = body["mode"]
+        if "every" in body:
+            fields["every"] = int(_number(body["every"], 15, 480))
+        if "count" in body:
+            fields["count"] = int(_number(body["count"], 1, 12))
+        for key in ("start", "finish"):
+            if key in body:
+                fields[key] = _clock(body[key])
+        if "days" in body:
+            fields["days"] = _settings_of_habit({"days": body["days"]})["days"]
+        await meditation.set_bell(db, request["me"], **fields)
         return web.json_response({"ok": True})

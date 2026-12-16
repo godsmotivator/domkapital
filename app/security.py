@@ -52,11 +52,16 @@ def _source(text: str) -> str:
     return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
 
 
+def extra_script(web_dir: Path) -> str:
+    """«Мой путь»: the meditation screen and then the app around it, as one script."""
+    return "\n".join((web_dir / name).read_text(encoding="utf-8") for name in ("meditate.js", "path.js"))
+
+
 def content_policy(web_dir: Path) -> str:
     """The page may run only our own scripts (pinned by hash) and Telegram's, and talk only to us."""
     boot = (web_dir / "boot.html").read_text(encoding="utf-8").split("<script>", 1)[1].split("</script>", 1)[0]
     app = (web_dir / "app.js").read_text(encoding="utf-8")
-    path = (web_dir / "path.js").read_text(encoding="utf-8")
+    path = extra_script(web_dir)
     return "; ".join([
         "default-src 'none'",
         f"script-src {_source(boot)} {_source(app)} {_source(path)} https://telegram.org/js/telegram-web-app.js",

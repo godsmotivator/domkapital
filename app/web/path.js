@@ -5,7 +5,7 @@
   const wrap = document.querySelector(".wrap"), nav = document.querySelector(".nav");
   if (!wrap || !nav) return;
 
-  const TABS = [["today", "✅", "Сегодня"], ["stats", "📊", "Прогресс"], ["awards", "🏆", "Награды"], ["prefs", "⚙️", "Настройки"]];
+  const TABS = [["today", "✅", "Сегодня"], ["med", "🧘", "Медитация"], ["stats", "📊", "Прогресс"], ["awards", "🏆", "Награды"], ["prefs", "⚙️", "Настройки"]];
   const WEEK = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
   const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
   const ICONS = ["⭐", "🧘", "🏃", "🚴", "🏊", "🥗", "🍎", "☕", "💊", "🦷", "🧴", "🛏️", "📚", "✍️", "🎸", "🎨", "🌍", "💼", "🧹", "🌱", "🙏", "❤️", "👨‍👩‍👧", "📞"];
@@ -305,7 +305,7 @@
   function render() {
     const y = window.scrollY;
     root.replaceChildren();
-    ({today: renderToday, stats: renderStats, awards: renderAwards, prefs: renderPrefs})[tab]();
+    ({today: renderToday, med: () => window.PathMeditation.render(root), stats: renderStats, awards: renderAwards, prefs: renderPrefs})[tab]();
     drawBar();
     window.scrollTo(0, y);
   }
@@ -538,5 +538,7 @@
   let saved = "";
   try { saved = localStorage.getItem("space"); } catch (e) {}
   drawSwitch();
-  if (saved === "path") show("path");
+  if (location.search.includes("go=meditate")) {   // «Минута тишины» under a bell
+    tab = "med"; window.PathMeditation.quick(); show("path");
+  } else if (saved === "path") show("path");
 })();

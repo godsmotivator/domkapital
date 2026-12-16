@@ -37,7 +37,7 @@ from .parser import parse_simple
 from .recurring import create_rules, describe, parse_command, rule_from_record, run_due
 from .tags import extract_meta, normalize_tags
 from .rates import RateService, convert, valuate
-from .security import HEADERS, Alarm, RateLimiter, content_policy
+from .security import HEADERS, Alarm, RateLimiter, content_policy, extra_script
 from .outlook import goal_progress, piggy_worth
 from .periods import APP_PERIODS, MONTHS_GEN, period_range
 from .tz import user_tz
@@ -200,7 +200,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
             "html": re.sub(r"<script[^>]*>.*?</script>", "", body, flags=re.DOTALL),
             "css": (WEB_DIR / "style.css").read_text(encoding="utf-8"),
             "js": (WEB_DIR / "app.js").read_text(encoding="utf-8"),
-            "extra": (WEB_DIR / "path.js").read_text(encoding="utf-8")})
+            "extra": extra_script(WEB_DIR)})
 
     @routes.get("/healthz")
     async def health(request: web.Request):

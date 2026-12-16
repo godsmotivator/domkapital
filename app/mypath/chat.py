@@ -10,7 +10,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..tz import user_tz
-from . import doubt, phrases, reminders, store
+from . import doubt, meditation, phrases, reminders, store
 from .catalog import CATALOG, GROUPS
 
 log = logging.getLogger(__name__)
@@ -295,6 +295,14 @@ def register(router: Router, chat: PathChat, money) -> None:
             await store.set_habit(db, user_id, int(args[0]), times="", every=0)
             await cb.message.edit_reply_markup(reply_markup=None)
             return await cb.answer("Напоминания для этой привычки выключены")
+        elif action == "here" and args:            # an answered bell is one drop in the bowl
+            today, _ = await chat.today()
+            count = await meditation.moment(db, user_id, today)
+            await cb.message.edit_text(f"🙏 Вы здесь. Мгновений осознанности сегодня: {count}")
+        elif action == "belloff":
+            await meditation.set_bell(db, user_id, on=0)
+            await cb.message.edit_reply_markup(reply_markup=None)
+            return await cb.answer("Колокол выключен. Включить можно в приложении.")
         elif action == "off":
             await store.set_setting(db, user_id, "remind", 0)
             await cb.message.edit_reply_markup(reply_markup=None)
