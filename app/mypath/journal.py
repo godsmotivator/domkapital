@@ -58,7 +58,7 @@ async def add(db, user_id: int, day: date, text: str, at: datetime, mood: int = 
     return cur.lastrowid
 
 
-async def entries(db, user_id: int, limit: int = 500) -> list[dict]:
+async def entries(db, user_id: int, limit: int = 3000) -> list[dict]:
     keys = ("id", "day", "at", "text", "mood")
     return [dict(zip(keys, r)) for r in await store._rows(
         db, f"SELECT {', '.join(keys)} FROM path_journal WHERE user_id=? ORDER BY at DESC, id DESC LIMIT ?",

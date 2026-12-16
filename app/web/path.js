@@ -269,7 +269,7 @@
 
   /* ---------- diary ---------- */
   const FACES = ["😣", "😕", "😐", "🙂", "😌"];
-  let diary = null, draft = "", draftMood = 0, query = "", diaryBox = null;
+  let diary = null, draft = "", draftMood = 0, query = "", onDay = "", diaryBox = null;
 
   async function loadDiary() {
     try {
@@ -311,10 +311,47 @@
         button("btn ghost", "Закрыть", closeSheet));
     });
   }
+  const MONTH_NAMES = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  const fullDay = iso => nice(iso) + (iso.slice(0, 4) === diary.today.slice(0, 4) ? "" : " " + iso.slice(0, 4));
+  /* a month at a time; only days that have entries can be pressed */
+  function openCalendar() {
+    if (!diary) return;
+    let month = (onDay || diary.today).slice(0, 7);
+    const count = {};
+    for (const e of diary.entries) count[e.day] = (count[e.day] || 0) + 1;
+    const first = Object.keys(count).sort()[0] || diary.today;
+    openSheet(sh => {
+      const draw = () => {
+        const start = month + "-01", turn = by => {
+          const d = new Date(start + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + by);
+          month = d.toISOString().slice(0, 7); haptic("tap"); draw();
+        };
+        const head = el("div", "d-month"), back = button("d-arrow", "‹", () => turn(-1)), on = button("d-arrow", "›", () => turn(1));
+        back.disabled = month <= first.slice(0, 7); on.disabled = month >= diary.today.slice(0, 7);
+        back.setAttribute("aria-label", "предыдущий месяц"); on.setAttribute("aria-label", "следующий месяц");
+        head.append(back, el("b", "", MONTH_NAMES[Number(month.slice(5)) - 1] + " " + month.slice(0, 4)), on);
+        const cal = el("div", "p-cal d-cal");
+        for (const d of WEEK) cal.append(el("span", "p-wd", d));
+        for (let i = 0; i < weekday(start); i++) cal.append(el("span"));
+        for (let day = start; day.slice(0, 7) === month; day = shiftIso(day, 1)) {
+          const b = button("p-day" + (count[day] ? " done" : "") + (day === diary.today ? " today" : ""), String(Number(day.slice(8))),
+            () => { onDay = day; closeSheet(); drawEntries(); });
+          b.disabled = !count[day];
+          cal.append(b);
+        }
+        sh.replaceChildren(el("div", "grab"), head, cal, el("div", "hint", "Цветом отмечены дни, в которые есть записи."),
+          button("btn ghost", "Все записи", () => { onDay = ""; closeSheet(); drawEntries(); }));
+      };
+      draw();
+    });
+  }
   function drawEntries() {
     if (!diaryBox || !diaryBox.isConnected || !diary) return;
-    const q = query.trim().toLowerCase(), list = diary.entries.filter(e => !q || e.text.toLowerCase().includes(q));
+    const q = query.trim().toLowerCase();
+    const dates = e => nice(e.day) + " " + e.day.slice(8) + "." + e.day.slice(5, 7) + "." + e.day.slice(0, 4);   // «14 декабря», «14.12»
+    const list = diary.entries.filter(e => (!onDay || e.day === onDay) && (!q || e.text.toLowerCase().includes(q) || dates(e).includes(q)));
     diaryBox.replaceChildren();
+    if (onDay) diaryBox.append(button("p-chip on d-chosen", "📅 " + fullDay(onDay) + "  ✕", () => { onDay = ""; drawEntries(); }));
     let day = "";
     for (const e of list) {
       if (e.day !== day) {
@@ -327,7 +364,7 @@
       card.append(head, el("div", "d-body", e.text));
       diaryBox.append(card);
     }
-    if (!list.length) diaryBox.append(el("div", "empty", q ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
+    if (!list.length) diaryBox.append(el("div", "empty", q || onDay ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
   }
   function renderDiary() {
     const write = el("div", "d-new");
@@ -337,10 +374,13 @@
       if (!text.value.trim()) return text.focus();
       if (await diaryChange("POST", "/api/path/journal", {text: text.value, mood: draftMood})) { draft = ""; draftMood = 0; render(); toast("Записано 📔"); }
     }));
-    const find = input("search", query, {placeholder: "🔎 Найти в дневнике"});
+    const find = input("search", query, {placeholder: "🔎 Слово или дата"});
     find.className = "d-find"; find.oninput = () => { query = find.value; drawEntries(); };
+    const pickDate = button("d-datebtn", "📅", openCalendar), finder = el("div", "d-finder");
+    pickDate.setAttribute("aria-label", "выбрать дату");
+    finder.append(find, pickDate);
     diaryBox = el("div");
-    root.append(write, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), find, diaryBox);
+    root.append(write, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), finder, diaryBox);
     drawEntries();
     loadDiary();
   }

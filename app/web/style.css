@@ -682,3 +682,11 @@ body.p-on { padding-bottom: calc(92px + env(safe-area-inset-bottom)); --pick: #0
 .d-entry { display: block; width: 100%; text-align: left; border: 0; border-radius: 18px; padding: 12px 14px; margin-bottom: 8px; background: rgba(128,128,128,.11); }
 .d-head { display: flex; justify-content: space-between; color: var(--hint); font-size: 12px; margin-bottom: 4px; }
 .d-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.d-finder { display: flex; gap: 8px; margin-bottom: 8px; }
+.d-finder .d-find { flex: 1; min-width: 0; }
+.d-datebtn { flex: none; width: 48px; border: 0; border-radius: 14px; background: rgba(128,128,128,.11); font-size: 21px; }
+.d-month { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 17px; }
+.d-arrow { width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(128,128,128,.14); font-size: 24px; line-height: 1; }
+.d-arrow:disabled { opacity: .3; }
+.d-cal { --c: #0f9f7a; }
+.d-chosen { margin: 2px 0 4px; }
