@@ -127,7 +127,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
 
     forged, alarm = RateLimiter(30, 600), Alarm()
     per_user = RateLimiter(240, 60)
-    costly = {"/api/export": RateLimiter(5, 600), "/api/invite": RateLimiter(10, 3600)}
+    costly = {"/api/export": RateLimiter(5, 600), "/api/path/export": RateLimiter(5, 600), "/api/invite": RateLimiter(10, 3600)}
     llm_minute, llm_day = RateLimiter(20, 60), RateLimiter(300, 86400)
 
     def client_ip(request: web.Request) -> str:  # nginx on this machine overwrites the header
@@ -180,7 +180,7 @@ def make_app(settings: Settings, db: Database, llm: LLMClient | None, bot=None,
         resp.headers["Server"] = "web"
 
     routes = web.RouteTableDef()
-    path_web.register(routes, db, settings, rates)  # «Мой путь»
+    path_web.register(routes, db, settings, rates, bot)  # «Мой путь»
 
     # The bare domain has no page. The app sits at an unguessable path and even there is an empty
     # shell: its code is handed out only after Telegram's signature of an invited user is checked.

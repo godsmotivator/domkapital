@@ -578,3 +578,21 @@ async def test_new_things_over_the_api(client):  # noqa: F811
     assert (await c.delete(f"/api/path/memos?id={made['id']}", headers=H())).status == 200
     assert (await c.patch("/api/path/settings", json={"onthisday": False}, headers=H())).status == 200
     assert (await (await c.get("/api/path", headers=H())).json())["onthisday"] is False
+
+
+async def test_own_copy_for_excel(h):  # noqa: F811
+    from app.mypath import export, journal
+    _, db = h
+    now = datetime.now(timezone.utc)
+    await journal.add(db, USER.id, date(2026, 12, 16), "=HYPERLINK(1) мой день", now, 4)
+    await journal.add(db, USER.id + 1, date(2026, 12, 16), "чужая запись", now)
+    await memo.add(db, USER.id, "idea", date(2026, 12, 16), "кофейня", now)
+    await remind.add(db, USER.id, "позвонить", now, "day")
+    text = (await export.csv_of(db, USER.id, timezone.utc)).decode("utf-8-sig")
+    assert "\'=HYPERLINK(1) мой день" in text and "чужая" not in text
+    assert "идея" in text and "кофейня" in text and "каждый день" in text
+
+
+async def test_export_button(client):  # noqa: F811
+    c, _ = client
+    assert (await c.post("/api/path/export", headers=H())).status == 503     # no bot in this setup

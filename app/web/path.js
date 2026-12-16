@@ -523,48 +523,93 @@
     loadDiary();
   }
 
-  /* ---------- settings ---------- */
-  function timeSetting(title, hint, on, value, save) {
-    const card = el("div", "p-card p-set"), head = el("div", "p-sethead");
-    const toggle = button("p-toggle" + (on ? " on" : ""), "", () => save(!on, value)); toggle.setAttribute("aria-label", title);
-    toggle.append(el("i"));
-    head.append(el("b", "", title), toggle);
-    card.append(head, el("div", "p-sub", hint));
-    if (on) {
-      const time = input("time", value);
-      time.onchange = () => time.value && save(true, time.value);
-      card.append(field("Во сколько", time));
-    }
-    return card;
+  /* ---------- settings: the same rows as the «Ещё» page of the money side ---------- */
+  let general = null;   // time zone and role come with the common settings
+  const PATH_HELP = [
+    ["📔 Дневник", ["дневник", "запиши в дневник сегодня был хороший день"], "Можно голосом: скажите «дневник» и говорите следующим сообщением."],
+    ["💡 Идеи и заметки", ["идея: открыть кофейню", "заметка: код от ворот 4512", "мои идеи", "мои заметки"]],
+    ["⏰ Напоминания", ["напомни завтра в 10 позвонить маме", "напомни через 20 минут выключить духовку", "напоминай каждый день в 9 пить витамины", "мои напоминания"],
+      "Оплата с суммой («напомни оплатить интернет 50 15 числа») попадает в список оплат."],
+    ["✅ Привычки", ["мой путь", "сделал зарядку", "прошёл 8000 шагов", "выпил стакан воды"], "Отмечаются только привычки, которые вы выбрали."]];
+
+  function section(title, rows, note) {
+    const card = el("div", "card flush"); card.append(...rows.filter(Boolean));
+    root.append(el("div", "label", title));
+    if (card.childElementCount) root.append(card);
+    if (note) root.append(el("div", "hint", note));
   }
-  function memorySetting() {
-    const card = el("div", "p-card p-set"), head = el("div", "p-sethead");
-    const toggle = button("p-toggle" + (data.onthisday ? " on" : ""), "", () => change("PATCH", "/api/path/settings", {onthisday: !data.onthisday}));
-    toggle.setAttribute("aria-label", "В этот день"); toggle.append(el("i"));
-    head.append(el("b", "", "🕰 В этот день"), toggle);
-    card.append(head, el("div", "p-sub", "Ваши записи из дневника за прошлый месяц, полгода и годы. Приходят после 10 утра."));
-    return card;
+  function toggleSet(icon, tint, title, hint, on, save, at, saveTime) {
+    const box = input("checkbox", ""); box.className = "switch"; box.checked = on; box.setAttribute("aria-label", title);
+    box.onchange = () => save(box.checked);
+    const tail = el("span", "tail");
+    if (on && at) {
+      const time = input("time", at); time.setAttribute("aria-label", title + ": во сколько");
+      time.onchange = () => time.value && saveTime(time.value);
+      tail.append(time);
+    }
+    tail.append(box);
+    return setRow(icon, tint, title, hint, tail, "div");
+  }
+  const prefsChange = body => change("PATCH", "/api/path/settings", body);
+  function openPathHelp() {
+    openSheet(sh => {
+      sh.append(el("h3", "", "❓ Что умеет «Мой путь»"), el("div", "hint", "Нажмите на пример: он скопируется, останется вставить в чат с ботом и отправить."));
+      for (const [title, examples, note] of PATH_HELP) {
+        const box = el("div", "examples");
+        for (const text of examples) box.append(button("example", text, async () => {
+          haptic("tap"); toast(await copyText(text) ? "Скопировано: " + text : "Не получилось скопировать");
+        }));
+        sh.append(el("div", "label", title), box);
+        if (note) sh.append(el("div", "hint", note));
+      }
+      sh.append(button("btn ghost", "Закрыть", closeSheet));
+    });
+  }
+  function appRows() {
+    const home = tg && tg.addToHomeScreen && tg.isVersionAtLeast("8.0")
+      ? linkSet("📲", "#0ea5e9", "Значок на рабочий стол", "Открывать приложение одним нажатием", addHomeIcon) : null;
+    let zone = null;
+    if (general) {
+      const tz = el("select"); general.timezones.forEach(z => tz.append(new Option(z.replace("_", " "), z))); tz.value = general.timezone;
+      tz.onchange = async () => {
+        try {
+          await send("POST", "/api/settings", {timezone: tz.value}); general.timezone = tz.value;
+          toast("Часовой пояс сохранён"); refresh(true); load();
+        } catch (e) { toast("Не получилось сохранить"); }
+      };
+      zone = setRow("🕒", "#64748b", "Часовой пояс", "", tz, "div");
+    }
+    return [home,
+      linkSet("🎨", "#ec4899", "Оформление", "Тема и цвета", openLook),
+      zone,
+      general && general.role === "owner" ? linkSet("👥", "#6366f1", "Пользователи", "Кому открыт бот", openUsers) : null,
+      linkSet("❓", "#f43f5e", "Что умеет «Мой путь»", "Примеры фраз", openPathHelp)];
   }
   function renderPrefs() {
-    root.append(el("div", "label", "Сообщения в чат"),
-      timeSetting("☀️ План на утро", "Список того, что запланировано на сегодня.", !!data.morning, data.morning || "08:00",
-        (on, at) => change("PATCH", "/api/path/settings", {morning: on ? at : ""})),
-      timeSetting("🌙 Вечерняя проверка", "Только если что-то ещё не отмечено.", data.remind, data.evening,
-        (on, at) => change("PATCH", "/api/path/settings", {remind: on, evening: at})),
-      memorySetting());
-    root.append(el("div", "label", "Напоминания по привычкам"));
-    const list = el("div", "p-card");
-    for (const h of data.habits) {
+    section("Сообщения в чат", [
+      toggleSet("☀️", "#f59e0b", "План на утро", "Что запланировано на сегодня", !!data.morning,
+        on => prefsChange({morning: on ? data.morning || "08:00" : ""}), data.morning, at => prefsChange({morning: at})),
+      toggleSet("🌙", "#8b5cf6", "Вечерняя проверка", "Если что-то не отмечено", data.remind,
+        on => prefsChange({remind: on, evening: data.evening}), data.evening, at => prefsChange({remind: true, evening: at})),
+      toggleSet("🕰", "#06b6d4", "В этот день", "Старые записи дневника", data.onthisday, on => prefsChange({onthisday: on}))]);
+    section("Напоминания по привычкам", data.habits.map(h => {
       const what = [h.times.join(", "), h.every ? EVERY.find(x => x[0] === h.every)?.[1].toLowerCase() + " с " + h.start + " до " + h.finish : ""].filter(Boolean).join(" · ");
-      const line = button("p-stat", "", () => openHabit(h.id));
-      line.append(el("div", "", h.icon + " " + h.name), el("div", "p-sub", what ? "⏰ " + what : "без напоминаний"));
-      list.append(line);
-    }
-    root.append(data.habits.length ? list : el("div", "hint", "Сначала добавьте привычки."));
-    root.append(el("div", "hint", "Сейчас у вас " + data.now + " (" + data.tz + "). Если время неверное, напишите боту /tz и свой пояс. "
-      + "Напоминания приходят сообщением от бота: чтобы они звучали, не отключайте звук этого чата."),
-      el("div", "label", "Как отмечать голосом или текстом"),
-      el("div", "p-card p-say", "«выпил стакан воды» · «прошёл 8000 шагов» · «сделал зарядку» · «прочитал 10 страниц» · «помедитировал» · «не курил» · «вчера гулял 30 минут»"));
+      return linkSet(h.icon, h.color, h.name, what ? "⏰ " + what : "без напоминаний", () => openHabit(h.id));
+    }), data.habits.length ? "" : "Сначала добавьте привычки.");
+    const app = el("div");
+    const drawApp = () => {
+      const card = el("div", "card flush"); card.append(...appRows().filter(Boolean));
+      app.replaceChildren(el("div", "label", "Приложение"), card);
+    };
+    drawApp(); root.append(app);
+    if (!general) api("/api/settings").then(st => { general = st; if (app.isConnected) drawApp(); }).catch(() => {});
+    const exp = linkSet("📤", "#14b8a6", "Выгрузить в Excel", "Дневник, идеи и привычки", async () => {
+      exp.disabled = true;
+      try { await send("POST", "/api/path/export"); toast("Файл отправлен в чат с ботом"); }
+      catch (e) { toast("Не получилось отправить"); } finally { exp.disabled = false; }
+    });
+    section("Данные", [exp, linkSet("🧹", "#0ea5e9", "Очистить чат за сегодня", "Записи в приложении останутся", openChatClear)]);
+    root.append(el("div", "hint", "Время — " + data.tz + ". Записи личные и хранятся на сервере бота."));
   }
 
   function render() {

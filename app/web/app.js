@@ -55,6 +55,7 @@ function applyLook() {
   const ink = b && (bright(b) && !dark ? mix(b, "#000000", .45) : !bright(b) && dark ? mix(b, "#ffffff", .3) : b);
   set("--brand", b && gradient(b)); set("--on-brand", b && onColor(b)); set("--accent", ink); set("--pick", ink);
   set("--pick-soft", b && alpha(b, .18)); set("--glow", b && "0 8px 22px " + alpha(b, .35));
+  if (b) root.dataset.brand = "own"; else delete root.dataset.brand;   // «Мой путь» keeps its green only without one
   set("--hero", h && gradient(h)); set("--on-hero", h && onColor(h));
   set("--veil", h && (bright(h) ? "rgba(0,0,0,.09)" : "rgba(255,255,255,.19)")); set("--hero-glow", h && "0 8px 22px " + alpha(h, .35));
   set("--piggy", p && gradient(p)); set("--on-piggy", p && onColor(p)); set("--piggy-ink", p && (bright(p) ? mix(p, "#000000", .55) : p));

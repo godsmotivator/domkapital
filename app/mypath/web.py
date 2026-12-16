@@ -83,7 +83,7 @@ def _id(value) -> int:
     return int(text)
 
 
-def register(routes: web.RouteTableDef, db, settings, rates) -> None:
+def register(routes: web.RouteTableDef, db, settings, rates, bot=None) -> None:
     async def body_of(request: web.Request) -> dict:
         body = await request.json()
         if not isinstance(body, dict):
@@ -423,3 +423,19 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
     async def tasks_delete(request: web.Request):
         ok = await remind.delete(db, request["me"], _id(request.query.get("id")))
         return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    # --- the person's own copy ------------------------------------------------
+    @routes.post("/api/path/export")
+    async def export_path(request: web.Request):
+        if bot is None:
+            return _bad("unavailable", 503)
+        from aiogram.types import BufferedInputFile
+
+        from . import export   # here, not at the top: it reaches into db
+        _, tz = await today_of(request["uid"])
+        data = await export.csv_of(db, request["me"], tz)
+        sent = await bot.send_document(request["me"], BufferedInputFile(data, filename="moy-put.csv"),
+                                       caption="«Мой путь»: дневник, идеи, напоминания, привычки (откройте в Excel)")
+        if sent is not None:
+            await db.chat_remember(request["me"], sent.message_id)
+        return web.json_response({"sent": True})
