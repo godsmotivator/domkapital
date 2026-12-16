@@ -1,21 +1,28 @@
 "use strict";
 /* «Мой путь»: a second space inside the app. It runs after app.js and only borrows its helpers
-   (el, api, send, openSheet, closeSheet, toast, haptic, input, field); the money screens are not touched. */
+   (el, api, send, openSheet, closeSheet, toast, haptic, input, field, plain); the money screens are not touched. */
 (() => {
   const wrap = document.querySelector(".wrap"), nav = document.querySelector(".nav");
   if (!wrap || !nav) return;
 
-  const switcher = el("div", "seg p-switch"), root = el("div", "p-root");
-  root.hidden = true;
+  const TABS = [["today", "✅", "Сегодня"], ["stats", "📊", "Прогресс"], ["awards", "🏆", "Награды"], ["prefs", "⚙️", "Настройки"]];
+  const WEEK = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+  const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+  const ICONS = ["⭐", "🧘", "🏃", "🚴", "🏊", "🥗", "🍎", "☕", "💊", "🦷", "🧴", "🛏️", "📚", "✍️", "🎸", "🎨", "🌍", "💼", "🧹", "🌱", "🙏", "❤️", "👨‍👩‍👧", "📞"];
+  const EVERY = [[0, "Не повторять"], [30, "Каждые 30 минут"], [60, "Каждый час"], [90, "Каждые 1,5 часа"], [120, "Каждые 2 часа"], [180, "Каждые 3 часа"], [240, "Каждые 4 часа"]];
+
+  const switcher = el("div", "seg p-switch"), root = el("div", "p-root"), bar = el("nav", "p-nav");
+  root.hidden = bar.hidden = true;
   document.body.prepend(switcher);
   wrap.after(root);
-  let mode = "money", data = null, loading = false;
+  root.after(bar);
+  let mode = "money", tab = "today", picked = "", data = null, loading = false;
 
+  /* ---------- frame ---------- */
   function drawSwitch() {
     switcher.replaceChildren();
     for (const [key, title] of [["money", "💰 Деньги"], ["path", "🧭 Мой путь"]]) {
-      const b = el("button", mode === key ? "on" : "", title); b.type = "button";
-      b.onclick = () => { if (mode !== key) { haptic("tap"); show(key); } };
+      const b = button(mode === key ? "on" : "", title, () => { if (mode !== key) { haptic("tap"); show(key); } });
       switcher.append(b);
     }
   }
@@ -23,198 +30,476 @@
     mode = next;
     try { localStorage.setItem("space", next); } catch (e) {}
     wrap.hidden = nav.hidden = next === "path";
-    root.hidden = next !== "path";
+    root.hidden = bar.hidden = next !== "path";
     document.body.classList.toggle("p-on", next === "path");   // green buttons in its sheets too
     drawSwitch(); window.scrollTo(0, 0);
     if (next === "path") load();
+  }
+  function drawBar() {
+    const box = el("div", "in");
+    for (const [key, icon, title] of TABS) {
+      const b = button(tab === key ? "on" : "", "", () => { if (tab !== key) { tab = key; haptic("tap"); window.scrollTo(0, 0); render(); } });
+      b.append(el("span", "p-navicon", icon), el("span", "", title));
+      box.append(b);
+    }
+    bar.replaceChildren(box);
   }
 
   async function load(quiet) {
     if (loading) return;
     loading = true;
-    try { data = await api("/api/path"); render(); }
+    try {
+      const fresh = await api("/api/path");
+      const same = quiet && data && JSON.stringify({...fresh, now: ""}) === JSON.stringify({...data, now: ""});
+      data = fresh;
+      if (!same) render();
+    }
     catch (e) { if (!quiet) root.replaceChildren(el("div", "empty", "Не удалось загрузить. Переключитесь ещё раз.")); }
     finally { loading = false; }
   }
   /* every change goes to the server first, then the screen is drawn from what it answers */
   async function change(method, path, body) {
-    try { await send(method, path, body); haptic("success"); await load(); return true; }
+    try { await send(method, path, body); haptic("success"); while (loading) await new Promise(r => setTimeout(r, 80)); await load(); return true; }
     catch (e) { haptic("error"); toast("Не получилось, попробуйте ещё раз"); return false; }
   }
 
+  /* ---------- small things ---------- */
+  function button(cls, text, onclick) {
+    const b = el("button", cls, text); b.type = "button"; b.onclick = onclick; return b;
+  }
   const shiftIso = (iso, d) => { const x = new Date(iso + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
+  const weekday = iso => (new Date(iso + "T00:00:00Z").getUTCDay() + 6) % 7;
+  const nice = iso => Number(iso.slice(8)) + " " + MONTHS[Number(iso.slice(5, 7)) - 1];
   const word = (n, one, few, many) => n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many;
   const streakText = h => h.streak ? "🔥 " + h.streak + " " + (h.kind === "week" ? word(h.streak, "неделя", "недели", "недель") : word(h.streak, "день", "дня", "дней")) : "";
   const need = h => h.kind === "count" ? h.target : 1;
+  const money = n => S.hide ? "•••" : plain(Math.round(n * 100) / 100) + " " + data.symbol;
+  const planned = (h, day) => h.days[weekday(day)] === "1";
+  const valueOn = (h, day) => h.log[day] || 0;
+  const doneOn = (h, day) => h.days_done.includes(day);
+  const offOn = (h, day) => h.days_off.includes(day);
+  const dayList = day => data.habits.filter(h => planned(h, day) || doneOn(h, day) || valueOn(h, day));
 
-  function tapValue(h) {
-    if (h.value >= need(h)) return 0;
-    return h.slug === "water" ? h.value + 1 : need(h);
-  }
-  function sub(h) {
-    const parts = [];
-    if (h.kind === "count") parts.push(plain(h.value) + " из " + plain(h.target) + " " + h.unit);
-    if (h.kind === "week") parts.push(h.week + " из " + plain(h.target) + " на этой неделе");
-    if (h.streak) parts.push(streakText(h));
-    if (h.saved) parts.push("сбережено " + money(h.saved));
-    if (h.auto && h.done) parts.push("отмечено по записям");
-    return parts.join(" · ");
-  }
-  const money = n => S.hide ? "•••" : plain(n) + " " + data.symbol;
-
-  function habitRow(h) {
-    const row = el("div", "p-row" + (h.done ? " done" : ""));
-    const check = el("button", "p-check", h.done ? "✓" : h.slug === "water" ? "+" : ""); check.type = "button";
-    check.setAttribute("aria-label", "отметить: " + h.name);
-    check.onclick = () => change("POST", "/api/path/mark", {id: h.id, value: tapValue(h)});
-    const main = el("button", "p-main"); main.type = "button";
-    main.append(el("div", "p-name", h.icon + " " + h.name));
-    if (sub(h)) main.append(el("div", "p-sub", sub(h)));
-    if (h.kind === "count") {
-      const track = el("div", "track"), fill = el("div", "fill");
-      fill.style.width = Math.min(100, h.value / h.target * 100) + "%";
-      track.append(fill); main.append(track);
+  function ring(share, label, size, light) {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 36 36"); svg.setAttribute("class", "p-ring" + (light ? " light" : ""));
+    svg.style.width = svg.style.height = size + "px";
+    for (const [cls, part] of [["back", 1], ["fill", Math.max(0, Math.min(1, share))]]) {
+      const c = document.createElementNS(NS, "circle");
+      c.setAttribute("class", cls); c.setAttribute("cx", 18); c.setAttribute("cy", 18); c.setAttribute("r", 15.9);
+      c.setAttribute("stroke-dasharray", part * 100 + " 100"); c.setAttribute("transform", "rotate(-90 18 18)");
+      if (part > 0) svg.append(c);
     }
-    main.onclick = () => openHabit(h.id);
+    if (label) {
+      const t = document.createElementNS(NS, "text");
+      t.setAttribute("x", 18); t.setAttribute("y", 21.5); t.textContent = label; svg.append(t);
+    }
+    return svg;
+  }
+  function track(share, color) {
+    const t = el("div", "track"), f = el("div", "fill");
+    f.style.width = Math.min(100, share * 100) + "%"; if (color) f.style.background = color;
+    t.append(f); return t;
+  }
+  function tiles(list) {
+    const box = el("div", "p-tiles");
+    for (const [value, title] of list) {
+      const t = el("div", "p-tile"); t.append(el("b", "", value), el("span", "", title)); box.append(t);
+    }
+    return box;
+  }
+
+  /* ---------- today ---------- */
+  function nextReminder(h) {
+    const mins = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+    const all = h.times.map(mins);
+    if (h.every) for (let m = mins(h.start); m <= mins(h.finish); m += h.every) all.push(m);
+    if (!all.length) return "";
+    all.sort((a, b) => a - b);
+    const next = all.find(m => m > mins(data.now));
+    const at = next === undefined ? all[0] : next;
+    return "⏰ " + String(Math.floor(at / 60)).padStart(2, "0") + ":" + String(at % 60).padStart(2, "0");
+  }
+
+  function habitRow(h, day) {
+    const today = day === data.today, value = valueOn(h, day), done = doneOn(h, day), off = offOn(h, day);
+    const row = el("div", "p-row" + (done ? " done" : "") + (off ? " off" : ""));
+    row.style.setProperty("--c", h.color);
+    const main = button("p-main", "", () => openHabit(h.id));
+    const text = el("div", "p-text");
+    text.append(el("div", "p-name", h.name));
+    const parts = [];
+    if (off) parts.push("выходной");
+    else if (h.kind === "count") parts.push(plain(value) + " из " + plain(h.target) + " " + h.unit);
+    if (h.kind === "week") parts.push(h.week + " из " + plain(h.target) + " на неделе");
+    if (today && h.streak) parts.push(streakText(h));
+    if (today && !done && !off && nextReminder(h)) parts.push(nextReminder(h));
+    if (today && h.auto && done) parts.push("по записям");
+    if (parts.length) text.append(el("div", "p-sub", parts.join(" · ")));
+    if (h.kind === "count" && !off) text.append(track(value / h.target, h.color));
+    main.append(el("span", "p-icon", h.icon), text);
+    const check = button("p-check", done ? "✓" : off ? "–" : h.slug === "water" ? "+" : "", () => {
+      const next = value >= need(h) ? 0 : h.slug === "water" ? value + 1 : need(h);
+      change("POST", "/api/path/mark", {id: h.id, day, value: next});
+    });
+    check.setAttribute("aria-label", "отметить: " + h.name);
     row.append(main, check);
     return row;
   }
 
+  function weekStrip() {
+    const box = el("div", "p-week"), monday = shiftIso(data.today, -weekday(data.today));
+    for (let i = 0; i < 7; i++) {
+      const day = shiftIso(monday, i), list = data.habits.filter(h => h.kind !== "week" && planned(h, day) && !offOn(h, day));
+      const share = list.length ? list.filter(h => doneOn(h, day)).length / list.length : 0;
+      const b = button("p-wday" + (day === picked ? " on" : ""), "", () => { picked = day; haptic("tap"); render(); });
+      b.disabled = day > data.today;
+      b.append(el("span", "", WEEK[i]), ring(share, String(Number(day.slice(8))), 36));
+      box.append(b);
+    }
+    return box;
+  }
+
   function goalRow(g) {
-    const row = el("button", "p-goal"); row.type = "button";
+    const row = button("p-goal", "", () => openGoal(g));
     const top = el("div", "p-goaltop");
-    top.append(el("span", "", g.name), el("span", "muted", plain(g.current) + " из " + plain(g.target) + (g.unit ? " " + g.unit : "")));
-    const track = el("div", "track"), fill = el("div", "fill");
-    fill.style.width = Math.min(100, g.current / g.target * 100) + "%";
-    track.append(fill); row.append(top, track);
-    row.onclick = () => openGoal(g);
+    top.append(el("span", "", (g.current >= g.target ? "🏁 " : "🎯 ") + g.name),
+      el("span", "muted", plain(g.current) + " из " + plain(g.target) + (g.unit ? " " + g.unit : "")));
+    row.append(top, track(g.current / g.target));
     return row;
   }
 
-  function button(cls, text, onclick) {
-    const b = el("button", cls, text); b.type = "button"; b.onclick = onclick; return b;
-  }
-
-  function render() {
-    root.replaceChildren();
-    const hs = data.habits, done = hs.filter(h => h.done).length, saved = hs.reduce((a, h) => a + h.saved, 0);
+  function renderToday() {
+    const hs = data.habits;
     if (!hs.length) {
       const hero = el("div", "p-hero");
       hero.append(el("div", "p-big", "Ваш путь начинается здесь"),
         el("div", "p-herosub", "Выберите 3–5 привычек для здоровья, энергии и денег. Остальные можно добавить позже."));
       root.append(hero, button("btn p-add", "➕ Выбрать привычки", openCatalog));
     } else {
-      const hero = el("div", "p-hero");
-      hero.append(el("div", "p-herosub", "Сегодня"), el("div", "p-big", done + " из " + hs.length));
-      const track = el("div", "p-herotrack"), fill = el("i");
-      fill.style.width = done / hs.length * 100 + "%"; track.append(fill); hero.append(track);
-      const best = hs.reduce((a, h) => h.streak > a.streak ? h : a, hs[0]);
-      const notes = [];
-      if (best.streak > 1) notes.push("Лучшая цепочка: " + best.icon + " " + streakText(best));
-      if (saved) notes.push("Сбережено: " + money(Math.round(saved * 100) / 100));
-      if (done === hs.length) notes.push("Всё на сегодня сделано 🎉");
-      for (const n of notes) hero.append(el("div", "p-herosub", n));
-      root.append(hero);
-      const list = el("div", "p-list");
-      for (const h of hs) list.append(habitRow(h));
-      root.append(list, button("more", "➕ Добавить привычку", openCatalog));
+      if (!picked || picked > data.today || picked < shiftIso(data.today, -6)) picked = data.today;
+      const list = dayList(picked), counted = list.filter(h => !offOn(h, picked));
+      const done = counted.filter(h => doneOn(h, picked)).length, share = counted.length ? done / counted.length : 0;
+      const hero = el("div", "p-hero row"), text = el("div", "p-herotext");
+      text.append(el("div", "p-herosub", picked === data.today ? "Сегодня, " + nice(picked) : nice(picked)),
+        el("div", "p-big", done + " из " + counted.length),
+        el("div", "p-herosub", !counted.length ? "День отдыха 🌿" : share === 1 ? "Идеальный день! 🎉" : share >= .5 ? "Больше половины, отлично 💪" : done ? "Начало положено 🌱" : "Маленький шаг уже считается"),
+        el("div", "p-badge", "Уровень " + data.summary.level + " · " + data.summary.points + " " + word(data.summary.points, "очко", "очка", "очков")));
+      hero.append(text, ring(share, Math.round(share * 100) + "%", 92, true));
+      root.append(weekStrip(), hero);
+      for (const [part, title] of Object.entries(data.parts)) {
+        const group = list.filter(h => h.part === part);
+        if (!group.length) continue;
+        const box = el("div", "p-list");
+        for (const h of group) box.append(habitRow(h, picked));
+        root.append(el("div", "label", title), box);
+      }
+      root.append(button("more", "➕ Добавить привычку", openCatalog));
     }
-    root.append(el("div", "label", "Цели"));
+    root.append(el("div", "label", "Мои цели"));
     for (const g of data.goals) root.append(goalRow(g));
     root.append(button("more", "🏁 Новая цель", openNewGoal));
-    if (hs.length) {
-      const remind = button("more", data.remind ? "🔔 Вечернее напоминание включено" : "🔕 Вечернее напоминание выключено",
-        () => change("POST", "/api/path/remind", {on: !data.remind}));
-      root.append(remind, el("div", "hint", "Придёт в чат после 21:00, только если что-то не отмечено. "
-        + "Отмечать можно и голосом: «сделал зарядку», «прошёл 8000 шагов», «не курил»."));
-    }
   }
 
+  /* ---------- progress ---------- */
+  /* a column per week, Monday on top; drawn as one picture so it scales to any screen */
+  function heatMap(history) {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+    const first = weekday(history[0].day);
+    svg.setAttribute("viewBox", "0 0 " + (Math.ceil((first + history.length) / 7) * 12 - 2) + " 82");
+    svg.setAttribute("class", "p-heat");
+    history.forEach((d, i) => {
+      const share = d.planned ? d.kept / d.planned : 0, cell = document.createElementNS(NS, "rect");
+      cell.setAttribute("x", Math.floor((first + i) / 7) * 12); cell.setAttribute("y", (first + i) % 7 * 12);
+      cell.setAttribute("width", 10); cell.setAttribute("height", 10); cell.setAttribute("rx", 2.5);
+      if (share) cell.setAttribute("class", "l" + Math.ceil(share * 4));
+      svg.append(cell);
+    });
+    return svg;
+  }
+
+  function renderStats() {
+    const s = data.summary;
+    if (!data.habits.length) return root.append(el("div", "empty", "Выберите привычки, и здесь появится ваш прогресс."));
+    const week = s.history.slice(-7), kept = week.reduce((a, d) => a + d.kept, 0), all = week.reduce((a, d) => a + d.planned, 0);
+    root.append(tiles([[all ? Math.round(kept / all * 100) + "%" : "—", "за 7 дней"], [s.best, "лучшая цепочка, дней"],
+      [s.total, word(s.total, "отметка", "отметки", "отметок")], [s.perfect, word(s.perfect, "идеальный день", "идеальных дня", "идеальных дней")]]));
+    if (s.saved) {
+      const c = el("div", "p-card p-saved"); c.append(el("span", "", "💰 Сбережено привычками"), el("b", "", money(s.saved))); root.append(c);
+    }
+    const chart = el("div", "p-card"), bars = el("div", "p-bars");
+    for (const d of s.history.slice(-14)) {
+      const col = el("div", "p-bar"), i = el("i");
+      i.style.height = (d.planned ? d.kept / d.planned * 100 : 0) + "%";
+      const stem = el("div", "p-stem"); stem.append(i);
+      col.append(stem, el("span", "", String(Number(d.day.slice(8))))); bars.append(col);
+    }
+    chart.append(bars); root.append(el("div", "label", "Две недели"), chart);
+
+    const map = el("div", "p-card");
+    map.append(heatMap(s.history), el("div", "hint", "Каждый квадрат — день за последние 17 недель. Чем ярче, тем больше сделано."));
+    root.append(el("div", "label", "Карта пути"), map);
+
+    const each = el("div", "p-card");
+    for (const h of data.habits) {
+      const line = button("p-stat", "", () => openHabit(h.id));
+      const top = el("div", "p-goaltop");
+      top.append(el("span", "", h.icon + " " + h.name), el("span", "muted", (h.rate === null ? "—" : h.rate + "%") + (h.streak ? " · " + streakText(h) : "")));
+      line.append(top, track((h.rate || 0) / 100, h.color)); each.append(line);
+    }
+    root.append(el("div", "label", "По привычкам, за 30 дней"), each);
+  }
+
+  /* ---------- awards ---------- */
+  function renderAwards() {
+    const s = data.summary, hero = el("div", "p-hero");
+    hero.append(el("div", "p-herosub", "Ваш уровень"), el("div", "p-big", "Уровень " + s.level));
+    const t = el("div", "p-herotrack"), f = el("i"); f.style.width = s.into / s.step * 100 + "%"; t.append(f);
+    hero.append(t, el("div", "p-herosub", "До следующего: " + (s.step - s.into) + ". Отметка даёт 10 очков, идеальный день ещё 20."));
+    const grid = el("div", "p-awards");
+    for (const a of s.awards) {
+      const c = el("div", "p-award" + (a.got ? " got" : ""));
+      c.append(el("div", "p-medal", a.icon), el("b", "", a.name), el("span", "", a.got ? "Получено" : a.hint));
+      if (!a.got) c.append(track(a.have / a.need), el("small", "", a.have + " из " + a.need));
+      grid.append(c);
+    }
+    const got = s.awards.filter(a => a.got).length;
+    root.append(hero, el("div", "label", "Награды: " + got + " из " + s.awards.length), grid);
+  }
+
+  /* ---------- settings ---------- */
+  function timeSetting(title, hint, on, value, save) {
+    const card = el("div", "p-card p-set"), head = el("div", "p-sethead");
+    const toggle = button("p-toggle" + (on ? " on" : ""), "", () => save(!on, value)); toggle.setAttribute("aria-label", title);
+    toggle.append(el("i"));
+    head.append(el("b", "", title), toggle);
+    card.append(head, el("div", "p-sub", hint));
+    if (on) {
+      const time = input("time", value);
+      time.onchange = () => time.value && save(true, time.value);
+      card.append(field("Во сколько", time));
+    }
+    return card;
+  }
+  function renderPrefs() {
+    root.append(el("div", "label", "Сообщения в чат"),
+      timeSetting("☀️ План на утро", "Список того, что запланировано на сегодня.", !!data.morning, data.morning || "08:00",
+        (on, at) => change("PATCH", "/api/path/settings", {morning: on ? at : ""})),
+      timeSetting("🌙 Вечерняя проверка", "Только если что-то ещё не отмечено.", data.remind, data.evening,
+        (on, at) => change("PATCH", "/api/path/settings", {remind: on, evening: at})));
+    root.append(el("div", "label", "Напоминания по привычкам"));
+    const list = el("div", "p-card");
+    for (const h of data.habits) {
+      const what = [h.times.join(", "), h.every ? EVERY.find(x => x[0] === h.every)?.[1].toLowerCase() + " с " + h.start + " до " + h.finish : ""].filter(Boolean).join(" · ");
+      const line = button("p-stat", "", () => openHabit(h.id));
+      line.append(el("div", "", h.icon + " " + h.name), el("div", "p-sub", what ? "⏰ " + what : "без напоминаний"));
+      list.append(line);
+    }
+    root.append(data.habits.length ? list : el("div", "hint", "Сначала добавьте привычки."));
+    root.append(el("div", "hint", "Сейчас у вас " + data.now + " (" + data.tz + "). Если время неверное, напишите боту /tz и свой пояс. "
+      + "Напоминания приходят сообщением от бота: чтобы они звучали, не отключайте звук этого чата."),
+      el("div", "label", "Как отмечать голосом или текстом"),
+      el("div", "p-card p-say", "«выпил стакан воды» · «прошёл 8000 шагов» · «сделал зарядку» · «прочитал 10 страниц» · «помедитировал» · «не курил» · «вчера гулял 30 минут»"));
+  }
+
+  function render() {
+    const y = window.scrollY;
+    root.replaceChildren();
+    ({today: renderToday, stats: renderStats, awards: renderAwards, prefs: renderPrefs})[tab]();
+    drawBar();
+    window.scrollTo(0, y);
+  }
+
+  /* ---------- choosing and creating ---------- */
   function openCatalog() {
+    let icon = ICONS[0], kind = "check";
     openSheet(sh => {
+      const name = input("text", "", {maxlength: 40, placeholder: "например: растяжка"});
+      const target = input("number", "10", {min: 1, step: "any", inputmode: "decimal"});
+      const unit = input("text", "мин", {maxlength: 12});
       const draw = () => {
+        const top = sh.scrollTop;
         sh.replaceChildren(el("div", "grab"), el("h3", "", "Привычки"));
         for (const group of data.groups) {
           const chips = el("div", "p-chips");
           for (const c of data.catalog.filter(x => x.group === group)) {
-            chips.append(button("p-chip" + (c.chosen ? " on" : ""), c.icon + " " + c.name, async () => {
+            const chip = button("p-chip" + (c.chosen ? " on" : ""), c.icon + " " + c.name, async () => {
               const mine = data.habits.find(h => h.slug === c.slug);
-              const ok = mine ? await change("DELETE", "/api/path/habit?id=" + mine.id)
-                : await change("POST", "/api/path/habit", {slug: c.slug});
+              const ok = mine ? await change("DELETE", "/api/path/habit?id=" + mine.id) : await change("POST", "/api/path/habit", {slug: c.slug});
               if (ok) draw();
-            }));
+            });
+            chip.style.setProperty("--c", c.color);
+            chips.append(chip);
           }
           sh.append(el("div", "label", group), chips);
         }
-        const own = data.habits.filter(h => !h.slug);
-        if (own.length) {
-          const chips = el("div", "p-chips");
-          for (const h of own) chips.append(button("p-chip on", h.icon + " " + h.name, () => openHabit(h.id)));
-          sh.append(el("div", "label", "Свои"), chips);
-        }
-        const name = input("text", "", {maxlength: 40, placeholder: "например: растяжка"});
-        sh.append(field("Своя привычка", name),
-          button("btn", "Добавить свою", async () => {
-            if (!name.value.trim()) return name.focus();
-            if (await change("POST", "/api/path/habit", {name: name.value.trim()})) draw();
-          }),
-          button("btn ghost", "Готово", closeSheet));
+        const icons = el("div", "p-icons");
+        for (const i of ICONS) icons.append(button(i === icon ? "on" : "", i, () => { icon = i; draw(); }));
+        const kinds = el("div", "seg");
+        for (const [k, t] of [["check", "Сделал / нет"], ["count", "Считать количество"]])
+          kinds.append(button(kind === k ? "on" : "", t, () => { kind = k; draw(); }));
+        sh.append(el("div", "label", "Своя привычка"), field("Название", name), icons, kinds);
+        if (kind === "count") sh.append(field("Сколько в день", target), field("В чём считать", unit));
+        sh.append(button("btn", "Добавить свою", async () => {
+          if (!name.value.trim()) return name.focus();
+          const body = {name: name.value.trim(), icon, kind, target: Number(target.value) || 1, unit: unit.value.trim()};
+          if (await change("POST", "/api/path/habit", body)) { name.value = ""; closeSheet(); toast("Привычка добавлена"); }
+        }), button("btn ghost", "Готово", closeSheet));
+        sh.scrollTop = top;
       };
       draw();
     });
   }
 
+  /* ---------- one habit ---------- */
   function openHabit(id) {
     openSheet(sh => {
+      const patch = async (h, body) => { if (await change("PATCH", "/api/path/habit", {id: h.id, ...body})) draw(); };
       const draw = () => {
         const h = data.habits.find(x => x.id === id);
         if (!h) return closeSheet();
-        sh.replaceChildren(el("div", "grab"), el("h3", "", h.icon + " " + h.name));
-        const info = [streakText(h), h.total ? "отмечено " + h.total + " " + word(h.total, "раз", "раза", "раз") : ""].filter(Boolean);
-        if (info.length) sh.append(el("div", "p-sub", info.join(" · ")));
-        /* five weeks, Monday first; a tap corrects a past day */
-        const done = new Set(h.days), cal = el("div", "p-cal");
-        for (const d of ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]) cal.append(el("span", "p-wd", d));
-        const weekday = (new Date(data.today + "T00:00:00Z").getUTCDay() + 6) % 7;
-        for (let i = -weekday - 28; i <= 6 - weekday; i++) {
-          const iso = shiftIso(data.today, i);
-          const b = button("p-day" + (done.has(iso) ? " done" : "") + (i === 0 ? " today" : ""), String(Number(iso.slice(8))), async () => {
-            if (await change("POST", "/api/path/mark", {id: h.id, day: iso, value: done.has(iso) ? 0 : need(h)})) draw();
-          });
+        const top = sh.scrollTop;
+        sh.replaceChildren(el("div", "grab"));
+        const head = el("div", "p-habithead"); head.style.setProperty("--c", h.color);
+        head.append(el("span", "p-icon big", h.icon), el("h3", "", h.name));
+        sh.append(head, tiles([[h.streak, "сейчас подряд"], [h.best, "рекорд"], [h.rate === null ? "—" : h.rate + "%", "за 30 дней"], [h.total, "всего"]]));
+
+        if (h.kind === "count" && h.unit === "мин")
+          sh.append(button("btn", h.slug === "calm" ? "🧘 Начать дыхание" : "⏱ Запустить таймер", () => openTimer(h.id)));
+        const off = offOn(h, data.today);
+        sh.append(button("btn ghost", off ? "↩️ Вернуть сегодня в план" : "🌿 Сегодня выходной (цепочка сохранится)", async () => {
+          if (await change("POST", "/api/path/skip", {id: h.id, on: !off})) draw();
+        }));
+
+        const cal = el("div", "p-cal"); cal.style.setProperty("--c", h.color);
+        for (const d of WEEK) cal.append(el("span", "p-wd", d));
+        const wd = weekday(data.today);
+        for (let i = -wd - 28; i <= 6 - wd; i++) {
+          const iso = shiftIso(data.today, i), done = doneOn(h, iso);
+          const b = button("p-day" + (done ? " done" : "") + (offOn(h, iso) ? " off" : "") + (i === 0 ? " today" : "") + (planned(h, iso) ? "" : " rest"),
+            String(Number(iso.slice(8))), async () => {
+              if (await change("POST", "/api/path/mark", {id: h.id, day: iso, value: done ? 0 : need(h)})) draw();
+            });
           b.disabled = i > 0 || i < -34;
           cal.append(b);
         }
-        sh.append(cal);
+        sh.append(el("div", "label", "Пять недель (нажмите на день, чтобы исправить)"), cal);
+
         if (h.kind === "count") {
-          const value = input("number", h.value || "", {min: 0, step: "any", inputmode: "decimal"});
+          const value = input("number", valueOn(h, data.today) || "", {min: 0, step: "any", inputmode: "decimal"});
           const target = input("number", h.target, {min: 1, step: "any", inputmode: "decimal"});
           sh.append(field("Сегодня, " + h.unit, value), field("Цель на день, " + h.unit, target),
             button("btn", "Сохранить", async () => {
               if (!await change("PATCH", "/api/path/habit", {id: h.id, target: Number(target.value)})) return;
-              if (await change("POST", "/api/path/mark", {id: h.id, value: Number(value.value || 0)})) closeSheet();
+              if (await change("POST", "/api/path/mark", {id: h.id, value: Number(value.value || 0)})) draw();
             }));
         }
         if (h.kind === "week") {
           const target = input("number", h.target, {min: 1, max: 7, inputmode: "numeric"});
-          sh.append(field("Сколько раз в неделю", target), button("btn", "Сохранить", async () => {
-            if (await change("PATCH", "/api/path/habit", {id: h.id, target: Number(target.value)})) closeSheet();
-          }));
+          target.onchange = () => patch(h, {target: Number(target.value)});
+          sh.append(field("Сколько раз в неделю", target));
         }
+
+        sh.append(el("div", "label", "⏰ Напоминания"));
+        const times = el("div", "p-chips");
+        for (const t of h.times) times.append(button("p-chip on", t + "  ✕", () => patch(h, {times: h.times.filter(x => x !== t)})));
+        if (!h.times.length && !h.every) times.append(el("span", "muted", "Времени пока нет"));
+        const at = input("time", "09:00"), add = el("div", "p-addtime");
+        add.append(at, button("p-chip", "➕ Добавить время", () => {
+          if (!at.value) return at.focus();
+          if (h.times.length >= 6) return toast("Не больше шести");
+          patch(h, {times: [...h.times, at.value]});
+        }));
+        sh.append(times, add);
+        const every = el("select");
+        for (const [v, t] of EVERY) { const o = el("option", "", t); o.value = v; o.selected = v === h.every; every.append(o); }
+        every.onchange = () => patch(h, {every: Number(every.value)});
+        sh.append(field("Повторять в течение дня", every));
+        if (h.every) {
+          const from = input("time", h.start), to = input("time", h.finish), pair = el("div", "p-pair");
+          from.onchange = () => from.value && patch(h, {start: from.value});
+          to.onchange = () => to.value && patch(h, {finish: to.value});
+          pair.append(field("С", from), field("До", to)); sh.append(pair);
+        }
+        sh.append(el("div", "hint", "Напоминание приходит, только пока привычка на сегодня не выполнена."));
+
+        sh.append(el("div", "label", "Дни недели"));
+        const days = el("div", "p-days");
+        WEEK.forEach((d, i) => days.append(button(h.days[i] === "1" ? "on" : "", d, () => {
+          const next = h.days.slice(0, i) + (h.days[i] === "1" ? "0" : "1") + h.days.slice(i + 1);
+          if (next.includes("1")) patch(h, {days: next});
+        })));
+        sh.append(days, el("div", "label", "Время суток"));
+        const parts = el("div", "p-chips");
+        for (const [k, t] of Object.entries(data.parts)) parts.append(button("p-chip" + (h.part === k ? " on" : ""), t, () => patch(h, {part: k})));
+        sh.append(parts, el("div", "label", "Цвет"));
+        const colors = el("div", "p-colors");
+        for (const c of data.colors) {
+          const b = button(h.color === c ? "on" : "", "", () => patch(h, {color: c}));
+          b.style.background = c; b.setAttribute("aria-label", "цвет " + c); colors.append(b);
+        }
+        sh.append(colors);
+
         if (h.money) {
           const price = input("number", h.price || "", {min: 0, step: "any", inputmode: "decimal", placeholder: "0"});
-          sh.append(field("Сколько бережёт один такой день, " + data.symbol, price),
-            button("btn", "Считать экономию", async () => {
-              if (await change("PATCH", "/api/path/habit", {id: h.id, price: Number(price.value || 0)})) closeSheet();
-            }));
+          price.onchange = () => patch(h, {price: Number(price.value || 0)});
+          sh.append(field("Сколько бережёт один такой день, " + data.symbol, price));
+          if (h.saved) sh.append(el("div", "hint", "Уже сбережено: " + money(h.saved)));
+        }
+        if (!h.slug) {
+          const name = input("text", h.name, {maxlength: 40});
+          name.onchange = () => name.value.trim() && patch(h, {name: name.value.trim()});
+          sh.append(field("Название", name));
         }
         sh.append(button("btn ghost", "Убрать привычку", async () => {
           if (await change("DELETE", "/api/path/habit?id=" + h.id)) { closeSheet(); toast("Убрана. Если вернёте, отметки сохранятся"); }
-        }));
+        }), button("btn ghost", "Закрыть", closeSheet));
+        sh.scrollTop = top;
       };
       draw();
     });
   }
 
+  /* ---------- timer and breathing ---------- */
+  function openTimer(id) {
+    const h = data.habits.find(x => x.id === id);
+    if (!h) return;
+    const left = Math.max(1, Math.round(h.target - valueOn(h, data.today)) || h.target);
+    openSheet(sh => {
+      const breathing = h.slug === "calm";
+      const stage = el("div", "p-timer"), circle = el("div", "p-breath" + (breathing ? " live" : "")), clock = el("div", "p-clock"), hint = el("div", "p-sub");
+      stage.style.setProperty("--c", h.color);
+      stage.append(circle, clock);
+      let minutes = left, started = 0, tick = 0;
+      const draw = seconds => { clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0"); };
+      const chips = el("div", "p-chips p-center");
+      const choose = () => {
+        chips.replaceChildren(...[...new Set([1, 5, 10, 20, left])].sort((a, b) => a - b).map(m =>
+          button("p-chip" + (m === minutes ? " on" : ""), m + " мин", () => { if (!started) { minutes = m; choose(); draw(m * 60); } })));
+      };
+      const finish = async spent => {
+        clearInterval(tick); started = 0;
+        if (spent >= 1 && await change("POST", "/api/path/mark", {id: h.id, value: valueOn(h, data.today) + spent})) toast("Записано: " + spent + " мин ✨");
+        closeSheet();
+      };
+      const go = button("btn", "▶️ Старт", () => {
+        if (started) return finish(Math.round((Date.now() - started) / 60000));
+        started = Date.now(); go.textContent = "Закончить и записать"; circle.classList.add("run"); haptic("tap");
+        tick = setInterval(() => {
+          if (!stage.isConnected || !$("sheetBg").classList.contains("on")) return clearInterval(tick);   // closed: nothing is written
+          const passed = Math.floor((Date.now() - started) / 1000), rest = minutes * 60 - passed;
+          if (breathing) hint.textContent = ["Вдох…", "Задержите дыхание", "Выдох…"][Math.floor(passed / 4) % 3];
+          if (rest <= 0) { haptic("success"); return finish(minutes); }
+          draw(rest);
+        }, 250);
+      });
+      choose(); draw(minutes * 60);
+      hint.textContent = breathing ? "Вдох 4 секунды, задержка 4, выдох 4" : "Не закрывайте это окно, пока идёт время";
+      sh.append(el("h3", "", h.icon + " " + h.name), stage, hint, chips, go, button("btn ghost", "Отмена", closeSheet));
+    });
+  }
+
+  /* ---------- goals ---------- */
   function openNewGoal() {
     openSheet(sh => {
       const name = input("text", "", {maxlength: 40, placeholder: "например: пробежать 100 км"});

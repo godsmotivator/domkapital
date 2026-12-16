@@ -11,7 +11,7 @@ from pathlib import Path
 import aiosqlite
 
 from .categories import OTHER, kind_for_category, phrase_key
-from .mypath.store import SCHEMA as PATH_SCHEMA
+from .mypath.store import SCHEMA as PATH_SCHEMA, migrate as migrate_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS expenses (
@@ -222,6 +222,7 @@ class Database:
         self._conn = await aiosqlite.connect(self.path)
         await self._conn.executescript(SCHEMA)
         await self._conn.executescript(PATH_SCHEMA)  # «Мой путь»: its own tables only
+        await migrate_path(self._conn)
         # migration: databases created by v1 have no `kind` column
         cur = await self._conn.execute("PRAGMA table_info(expenses)")
         cols = [r[1] for r in await cur.fetchall()]

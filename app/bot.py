@@ -26,7 +26,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
 from .llm import LLMClient, guess_unknown
-from .mypath import chat as path_chat
+from .mypath import chat as path_chat, reminders as path_reminders
 from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
@@ -1118,10 +1118,12 @@ async def run() -> None:
         for chat_id in await Access(db, settings.allowed_users).everyone():
             await set_app_button(bot, settings, chat_id)
     jobs = asyncio.create_task(run_forever(bot, db, settings, rates))
+    path_jobs = asyncio.create_task(path_reminders.run_forever(bot, db, settings))
     try:
         await dp.start_polling(bot)
     finally:
         jobs.cancel()
+        path_jobs.cancel()
         if runner:
             await runner.cleanup()
         await db.close()

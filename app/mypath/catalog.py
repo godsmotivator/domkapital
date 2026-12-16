@@ -43,4 +43,17 @@ CATALOG = [
     Habit("learn", MONEY, "🎓", "Учиться ради дохода", "count", 20, "мин"),
 ]
 BY_SLUG = {h.slug: h for h in CATALOG}
+
+# the part of the day a habit belongs to ("" = any time) and its colour, until the person picks their own
+PARTS = {"morning": "🌅 Утро", "day": "☀️ День", "evening": "🌙 Вечер", "": "🕘 В любое время"}
+LOOK = {
+    "water": ("", "#2f8fff"), "steps": ("day", "#ff8a1f"), "exercise": ("morning", "#22a355"),
+    "workout": ("", "#e5484d"), "veggies": ("day", "#5ab031"), "nosugar": ("", "#e8559a"),
+    "nosmoke": ("", "#6b7280"), "noalcohol": ("evening", "#a0459b"), "sleepearly": ("evening", "#5b5bd6"),
+    "sleep": ("morning", "#4655c8"), "nophone": ("morning", "#c2410c"), "outdoor": ("day", "#0f9f7a"),
+    "read": ("evening", "#b7791f"), "calm": ("morning", "#0891b2"), "plan": ("morning", "#7c5cff"),
+    "expenses": ("evening", "#64748b"), "save": ("evening", "#db2777"), "noimpulse": ("", "#dc2626"),
+    "homefood": ("day", "#ca8a04"), "learn": ("evening", "#2563eb"),
+}
+COLORS = ["#0f9f7a", "#2f8fff", "#7c5cff", "#e8559a", "#e5484d", "#ff8a1f", "#ca8a04", "#22a355", "#0891b2", "#6b7280"]
 GROUPS = [HEALTH, ENERGY, MONEY]

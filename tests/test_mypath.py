@@ -7,7 +7,7 @@ from aiogram.methods import SendMessage
 from app.api import make_app
 from app.mypath import doubt, phrases, store
 from app.mypath.catalog import CATALOG
-from app.mypath.chat import send_reminders
+from app.mypath.reminders import send_reminders
 from app.offsite import owner_copy
 from tests.test_api import H, client  # noqa: F401  (fixture)
 from tests.test_bot import USER, h  # noqa: F401  (fixture)
@@ -243,3 +243,114 @@ async def test_answering_spending_records_it_and_stops_asking(h):  # noqa: F811
     assert [r.amount for r in await db.last(USER.id)] == [40]
     await bot.say("гулял в парке 25")
     assert sorted(r.amount for r in await db.last(USER.id)) == [25, 40]
+
+
+# --- schedules, reminders and the upgrade of a database that is already in use -------------
+def test_planned_days_and_days_off():
+    today = date(2026, 12, 16)                                  # a Wednesday
+    monday, friday = date(2026, 12, 14), date(2026, 12, 11)
+    done = {friday, monday}
+    assert store.streak("check", 1, done, today, "1111100") == 0          # Tuesday was planned and missed
+    assert store.streak("check", 1, done, today, "1111100", {date(2026, 12, 15)}) == 2   # ...or was a day off
+    assert store.streak("check", 1, done, today, "1010100") == 2          # Monday, Wednesday, Friday
+    assert store.best_streak("check", 1, done, today, "1010100") == 2
+    assert store.best_streak("check", 1, {date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3), monday}, today) == 3
+
+
+async def test_upgrade_keeps_what_the_first_release_wrote(tmp_path):
+    import sqlite3
+
+    from app.db import Database
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript("""
+        CREATE TABLE path_habits (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            slug TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, icon TEXT NOT NULL, kind TEXT NOT NULL,
+            target REAL NOT NULL, unit TEXT NOT NULL DEFAULT '', price REAL NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE path_settings (user_id INTEGER PRIMARY KEY, remind INTEGER NOT NULL DEFAULT 1, last_reminded TEXT);
+        INSERT INTO path_habits(user_id, slug, name, icon, kind, target, unit) VALUES (5,'water','Пить воду','💧','count',8,'стак.');
+        INSERT INTO path_settings VALUES (5, 0, NULL);
+    """)
+    old.commit()
+    old.close()
+    for _ in range(2):   # a second start must not trip over columns that are already there
+        db = Database(str(path))
+        await db.connect()
+        [water] = await store.habits(db, 5)
+        prefs = await store.settings_of(db, 5)
+        assert (water["days"], water["part"], water["color"], water["every"]) == ("1111111", "", "#2f8fff", 0)
+        assert prefs["remind"] == 0 and prefs["evening"] == "21:00" and prefs["morning"] == ""
+        await db.close()
+
+
+async def test_timed_reminders(h):  # noqa: F811
+    bot, db = h
+    water = await store.add_habit(db, USER.id, slug="water")
+    await store.set_habit(db, USER.id, water, every=120, start="09:00", finish="21:00")
+    await store.set_setting(db, USER.id, "remind", 0)
+    settings = bot_settings()
+
+    def at(hour, minute=0):   # local time at GMT+4
+        return datetime(2026, 12, 16, hour, minute, tzinfo=timezone(timedelta(hours=4)))
+
+    async def sent_at(moment):
+        before = len(bot.session.texts())
+        await send_reminders(bot.bot, db, settings, moment)
+        return len(bot.session.texts()) - before
+
+    assert await sent_at(at(8, 59)) == 0
+    assert await sent_at(at(9, 0)) == 1
+    assert await sent_at(at(9, 1)) == 0                # once per chosen time
+    assert await sent_at(at(10, 0)) == 0
+    assert await sent_at(at(11, 5)) == 1
+    assert await sent_at(at(14, 0)) == 0               # an hour late: not worth sending
+    await bot.press(f"pw:d:{water}:2026-12-16")
+    assert await store.value_of(db, water, date(2026, 12, 16)) == 1
+    await store.set_value(db, USER.id, water, date(2026, 12, 16), 8)
+    assert await sent_at(at(15, 0)) == 0               # done for today
+    await store.set_value(db, USER.id, water, date(2026, 12, 16), 0)
+    await store.set_skip(db, USER.id, water, date(2026, 12, 16), True)
+    assert await sent_at(at(17, 0)) == 0               # a day off
+    await store.set_skip(db, USER.id, water, date(2026, 12, 16), False)
+    await store.set_habit(db, USER.id, water, days="1101111")            # not on Wednesdays
+    assert await sent_at(at(17, 0)) == 0
+
+
+async def test_snooze_and_morning_plan(h):  # noqa: F811
+    bot, db = h
+    read = await store.add_habit(db, USER.id, slug="read")
+    await store.set_habit(db, USER.id, read, times="10:00")
+    await store.set_setting(db, USER.id, "morning", "08:00")
+    settings = bot_settings()
+    start = datetime.now(timezone(timedelta(hours=4))).replace(hour=8, minute=0, second=0, microsecond=0)
+    await send_reminders(bot.bot, db, settings, start)
+    assert "Доброе утро" in bot.session.texts()[-1]
+    await send_reminders(bot.bot, db, settings, start.replace(hour=10))
+    assert "Пора" in bot.session.texts()[-1]
+    await bot.press(f"pw:z:{read}")
+    before = len(bot.session.texts())
+    await send_reminders(bot.bot, db, settings, datetime.now(timezone.utc))
+    assert len(bot.session.texts()) == before          # not yet
+    await send_reminders(bot.bot, db, settings, datetime.now(timezone.utc) + timedelta(minutes=31))
+    assert "Пора" in bot.session.texts()[-1] and len(bot.session.texts()) == before + 1
+
+
+async def test_habit_settings_are_checked(client):  # noqa: F811
+    c, db = client
+    hid = (await (await c.post("/api/path/habit", json={"name": "Растяжка", "icon": "🧘", "kind": "count",
+                                                        "target": 15, "unit": "мин"}, headers=H())).json())["id"]
+    good = {"id": hid, "color": "#112233", "days": "1010100", "part": "evening", "times": ["19:30", "08:00"],
+            "every": 60, "start": "10:00", "finish": "18:00"}
+    assert (await c.patch("/api/path/habit", json=good, headers=H())).status == 200
+    [item] = (await (await c.get("/api/path", headers=H())).json())["habits"]
+    assert item["times"] == ["08:00", "19:30"] and item["target"] == 15 and item["days"] == "1010100"
+    for bad in ({"color": "red;}"}, {"days": "0000000"}, {"days": "11"}, {"part": "night"}, {"times": ["25:00"]},
+                {"times": "09:00"}, {"every": 1}, {"start": "9"}):
+        assert (await c.patch("/api/path/habit", json={"id": hid, **bad}, headers=H())).status == 400, bad
+    assert (await c.post("/api/path/skip", json={"id": hid, "on": True}, headers=H())).status == 200
+    assert (await c.patch("/api/path/settings", json={"morning": "07:30", "evening": "22:00", "remind": True},
+                          headers=H())).status == 200
+    assert (await c.patch("/api/path/settings", json={"evening": "late"}, headers=H())).status == 400
+    state = await (await c.get("/api/path", headers=H())).json()
+    assert state["morning"] == "07:30" and state["habits"][0]["skipped"] and len(state["summary"]["history"]) == 119

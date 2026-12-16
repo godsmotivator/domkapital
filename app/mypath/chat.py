@@ -9,14 +9,12 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..access import Access
 from ..tz import user_tz
-from . import doubt, phrases, store
+from . import doubt, phrases, reminders, store
 from .catalog import CATALOG, GROUPS
 
 log = logging.getLogger(__name__)
 OPEN_WORDS = {"мой путь", "привычки", "мои привычки"}
-REMIND_FROM, REMIND_UNTIL = 21, 23
 
 
 def _n(v: float) -> str:
@@ -62,6 +60,10 @@ class PathChat:
             return ("🧭 Мой путь\n\nЗдесь привычки, которые прибавляют здоровья, энергии и денег. "
                     "Выберите для начала 3–5.",
                     InlineKeyboardMarkup(inline_keyboard=[[_button("➕ Выбрать привычки", "pw:cat")]]))
+        rows = [h for h in rows if (h["today"] and not h["skipped"]) or h["done"]]
+        if not rows:
+            return ("🧭 Мой путь\n\nНа сегодня ничего не запланировано. Отдыхайте.",
+                    InlineKeyboardMarkup(inline_keyboard=[[_button("➕ Привычки", "pw:cat")]]))
         done = sum(h["done"] for h in rows)
         text = "\n".join([f"🧭 Мой путь · сегодня {done} из {len(rows)}", "", *(line(h) for h in rows), "",
                           "Отмечайте кнопками или говорите: «сделал зарядку», «прошёл 8000 шагов»."])
@@ -266,33 +268,35 @@ def register(router: Router, chat: PathChat, money) -> None:
                 return await cb.answer("Эта привычка уже убрана")
             await cb.message.edit_reply_markup(reply_markup=None)
             await chat.record(cb.message, user_id, [phrases.Mark(water["id"], int(args[0]))])
+        elif action == "d" and len(args) == 2:     # «done» under a reminder, for the day it was sent
+            h = await store.habit(db, user_id, int(args[0]))
+            if h is None:
+                return await cb.answer("Эта привычка уже убрана")
+            day = date.fromisoformat(args[1])
+            await store.apply_mark(db, user_id, h, day, 1 if h["slug"] == "water" else None)
+            value = await store.value_of(db, h["id"], day)
+            note = f"{value:g} из {h['target']:g}" if h["kind"] == "count" else "отмечено"
+            if h["slug"] != "water" or value >= h["target"]:
+                old = cb.message.reply_markup.inline_keyboard if cb.message.reply_markup else []
+                left = [r for r in old if r[0].callback_data != cb.data]
+                if any(r[0].callback_data.startswith("pw:d:") for r in left):
+                    await cb.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=left))
+                else:
+                    await cb.message.edit_text(f"✅ {h['icon']} {h['name']}: {note}")
+            return await cb.answer(f"{h['name']}: {note}")
+        elif action == "z" and args:
+            now = datetime.now(timezone.utc)
+            for habit_id in args[0].split(",")[:8]:
+                if await store.habit(db, user_id, int(habit_id)):
+                    await store.snooze(db, user_id, int(habit_id), reminders.later(now))
+            await cb.message.edit_reply_markup(reply_markup=None)
+            return await cb.answer("Напомню через 30 минут")
+        elif action == "nr" and args:
+            await store.set_habit(db, user_id, int(args[0]), times="", every=0)
+            await cb.message.edit_reply_markup(reply_markup=None)
+            return await cb.answer("Напоминания для этой привычки выключены")
         elif action == "off":
-            await store.set_remind(db, user_id, False)
+            await store.set_setting(db, user_id, "remind", 0)
             await cb.message.edit_reply_markup(reply_markup=None)
             return await cb.answer("Больше не напомню. Включить можно в приложении.")
         await cb.answer()
-
-
-async def send_reminders(bot, db, settings, now: datetime) -> None:
-    """One evening message, only to someone who still has access and has something unmarked."""
-    access = Access(db, settings.allowed_users)
-    for user_id in await store.people(db):
-        try:
-            account, _ = await access.account(user_id)
-            if account is None or not await store.remind_on(db, user_id):
-                continue
-            tz = await user_tz(db, settings.timezone, account)
-            local = now.astimezone(tz)
-            if not REMIND_FROM <= local.hour < REMIND_UNTIL or await store.reminded(db, user_id) == local.date().isoformat():
-                continue
-            left = [h for h in await store.overview(db, user_id, account, tz, local.date())
-                    if not h["done"] and not (h["kind"] == "week" and h["week"] >= h["target"])]
-            if not left:
-                continue
-            names = "\n".join(f"{h['icon']} {h['name']}" for h in left[:10])
-            await bot.send_message(user_id, f"🧭 Мой путь: сегодня ещё не отмечено\n{names}",
-                                   reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                                       _button("Отметить", "pw:today"), _button("Не напоминать", "pw:off")]]))
-            await store.mark_reminded(db, user_id, local.date())
-        except Exception as e:   # one person's trouble must not stop the others
-            log.warning("Could not send a path reminder: %s", e)

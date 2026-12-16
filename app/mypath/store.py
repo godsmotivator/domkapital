@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 
-from .catalog import BY_SLUG
+from .catalog import BY_SLUG, LOOK
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS path_habits (
@@ -44,6 +44,24 @@ CREATE TABLE IF NOT EXISTS path_phrases (
     habit_id INTEGER NOT NULL,          -- 0: the person said it is spending
     PRIMARY KEY (user_id, phrase)
 );
+CREATE TABLE IF NOT EXISTS path_skips (
+    habit_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    PRIMARY KEY (habit_id, day)
+);
+CREATE TABLE IF NOT EXISTS path_sent (
+    user_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS path_snooze (
+    user_id INTEGER NOT NULL,
+    habit_id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (user_id, habit_id)
+);
 CREATE TABLE IF NOT EXISTS path_pending (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -53,7 +71,31 @@ CREATE TABLE IF NOT EXISTS path_pending (
 """
 
 MAX_HABITS, MAX_GOALS, MAX_NAME, MAX_VALUE = 30, 20, 40, 1_000_000
-_HABIT = ("id", "user_id", "slug", "name", "icon", "kind", "target", "unit", "price", "active")
+_HABIT = ("id", "user_id", "slug", "name", "icon", "kind", "target", "unit", "price", "active",
+          "color", "days", "part", "times", "every", "start", "finish", "created")
+
+EVERY_DAY = "1111111"
+# added after the first release: older databases get these columns on start
+_NEW_COLUMNS = (
+    ("path_habits", "color", "TEXT NOT NULL DEFAULT ''"),
+    ("path_habits", "days", "TEXT NOT NULL DEFAULT '1111111'"),      # Monday first
+    ("path_habits", "part", "TEXT"),                                  # NULL: as the catalog says
+    ("path_habits", "times", "TEXT NOT NULL DEFAULT ''"),            # «09:00,13:00»
+    ("path_habits", "every", "INTEGER NOT NULL DEFAULT 0"),          # minutes between reminders
+    ("path_habits", "start", "TEXT NOT NULL DEFAULT '09:00'"),
+    ("path_habits", "finish", "TEXT NOT NULL DEFAULT '21:00'"),
+    ("path_habits", "created", "TEXT NOT NULL DEFAULT ''"),
+    ("path_settings", "morning", "TEXT NOT NULL DEFAULT ''"),        # "" = no morning message
+    ("path_settings", "evening", "TEXT NOT NULL DEFAULT '21:00'"),
+    ("path_settings", "last_morning", "TEXT"),
+)
+
+
+async def migrate(conn) -> None:
+    for table, column, kind in _NEW_COLUMNS:
+        cur = await conn.execute(f"PRAGMA table_info({table})")
+        if column not in [r[1] for r in await cur.fetchall()]:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 async def _rows(db, sql: str, args: tuple = ()) -> list:
@@ -70,14 +112,22 @@ async def _write(db, sql: str, args: tuple = ()):
 async def habits(db, user_id: int) -> list[dict]:
     rows = await _rows(db, f"SELECT {', '.join(_HABIT)} FROM path_habits WHERE user_id=? AND active=1 ORDER BY id",
                        (user_id,))
-    return [dict(zip(_HABIT, r)) for r in rows]
+    out = []
+    for r in rows:
+        h = dict(zip(_HABIT, r))
+        part, color = LOOK.get(h["slug"], ("", "#0f9f7a"))
+        h["color"] = h["color"] or color
+        h["part"] = part if h["part"] is None else h["part"]
+        out.append(h)
+    return out
 
 
 async def habit(db, user_id: int, habit_id: int) -> dict | None:
     return next((h for h in await habits(db, user_id) if h["id"] == habit_id), None)
 
 
-async def add_habit(db, user_id: int, slug: str = "", name: str = "", icon: str = "⭐") -> int | None:
+async def add_habit(db, user_id: int, slug: str = "", name: str = "", icon: str = "⭐", kind: str = "check",
+                    target: float = 1, unit: str = "") -> int | None:
     """A habit from the catalog (by slug) or the person's own. Choosing again brings the history back."""
     active = await habits(db, user_id)
     if len(active) >= MAX_HABITS:
@@ -100,9 +150,11 @@ async def add_habit(db, user_id: int, slug: str = "", name: str = "", icon: str 
         if same:
             await _write(db, "UPDATE path_habits SET active=1 WHERE id=?", (same,))
             return same
-        values = (user_id, "", name, icon[:8] or "⭐", "check", 1, "")
-    cur = await _write(db, "INSERT INTO path_habits(user_id, slug, name, icon, kind, target, unit) VALUES (?,?,?,?,?,?,?)",
-                       values)
+        kind = "count" if kind == "count" else "check"
+        values = (user_id, "", name, icon[:8] or "⭐", kind, target if kind == "count" else 1,
+                  unit[:12] if kind == "count" else "")
+    cur = await _write(db, "INSERT INTO path_habits(user_id, slug, name, icon, kind, target, unit, created) "
+                           "VALUES (?,?,?,?,?,?,?,?)", (*values, datetime.now(timezone.utc).date().isoformat()))
     return cur.lastrowid
 
 
@@ -111,13 +163,29 @@ async def remove_habit(db, user_id: int, habit_id: int) -> bool:
     return cur.rowcount > 0
 
 
-async def set_habit(db, user_id: int, habit_id: int, target: float | None = None, price: float | None = None) -> bool:
-    ok = await habit(db, user_id, habit_id) is not None
-    if ok and target is not None:
-        await _write(db, "UPDATE path_habits SET target=? WHERE id=?", (target, habit_id))
-    if ok and price is not None:
-        await _write(db, "UPDATE path_habits SET price=? WHERE id=?", (price, habit_id))
-    return ok
+async def set_habit(db, user_id: int, habit_id: int, **fields) -> bool:
+    """Change settings of a habit. Values are checked by the caller; only these columns may be written."""
+    allowed = {"target", "price", "color", "days", "part", "times", "every", "start", "finish", "name", "icon", "unit"}
+    if await habit(db, user_id, habit_id) is None:
+        return False
+    for column, value in fields.items():
+        if column in allowed and value is not None:
+            await _write(db, f"UPDATE path_habits SET {column}=? WHERE id=?", (value, habit_id))
+    return True
+
+
+async def set_skip(db, user_id: int, habit_id: int, day: date, on: bool) -> None:
+    """A day off: it neither counts nor breaks the chain."""
+    if on:
+        await _write(db, "INSERT OR IGNORE INTO path_skips(habit_id, user_id, day) VALUES (?,?,?)",
+                     (habit_id, user_id, day.isoformat()))
+    else:
+        await _write(db, "DELETE FROM path_skips WHERE habit_id=? AND user_id=? AND day=?",
+                     (habit_id, user_id, day.isoformat()))
+
+
+async def skips(db, habit_id: int) -> set[date]:
+    return {date.fromisoformat(r[0]) for r in await _rows(db, "SELECT day FROM path_skips WHERE habit_id=?", (habit_id,))}
 
 
 async def value_of(db, habit_id: int, day: date) -> float:
@@ -163,8 +231,14 @@ def week_start(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
-def streak(kind: str, target: float, done: set[date], today: date) -> int:
-    """Days in a row (weeks for a weekly habit). An unfinished today or this week does not break it."""
+def scheduled(h: dict, day: date) -> bool:
+    return h["days"][day.weekday()] == "1"
+
+
+def streak(kind: str, target: float, done: set[date], today: date, days: str = EVERY_DAY,
+           off: set[date] = frozenset()) -> int:
+    """Days in a row (weeks for a weekly habit). An unfinished today, a day off and a day the habit is
+    not planned for do not break it."""
     if kind == "week":
         week, count = week_start(today), 0
         full = lambda w: sum(w + timedelta(days=i) in done for i in range(7)) >= target
@@ -173,15 +247,51 @@ def streak(kind: str, target: float, done: set[date], today: date) -> int:
         while full(week):
             count, week = count + 1, week - timedelta(days=7)
         return count
-    day = today if today in done else today - timedelta(days=1)
     count = 0
-    while day in done:
-        count, day = count + 1, day - timedelta(days=1)
+    for back in range(400):
+        day = today - timedelta(days=back)
+        if day in done:
+            count += 1
+        elif back and day not in off and days[day.weekday()] == "1":
+            break
     return count
 
 
+def best_streak(kind: str, target: float, done: set[date], today: date, days: str = EVERY_DAY,
+                off: set[date] = frozenset()) -> int:
+    if not done:
+        return 0
+    best = run = 0
+    if kind == "week":
+        week = week_start(min(done))
+        while week <= today:
+            full = sum(week + timedelta(days=i) in done for i in range(7)) >= target
+            run = run + 1 if full else 0 if week < week_start(today) else run
+            best, week = max(best, run), week + timedelta(days=7)
+        return best
+    day = min(done)
+    while day <= today:
+        if day in done:
+            run += 1
+        elif day != today and day not in off and days[day.weekday()] == "1":
+            run = 0
+        best, day = max(best, run), day + timedelta(days=1)
+    return best
+
+
+def rate(h: dict, done: set[date], off: set[date], first: date, today: date) -> int | None:
+    """Share of planned days kept over the last 30, in percent."""
+    since = max(first, today - timedelta(days=29))
+    days = [since + timedelta(days=i) for i in range((today - since).days + 1)]
+    if h["kind"] == "week":
+        planned = h["target"] * len(days) / 7
+        return min(100, round(sum(d in done for d in days) / planned * 100)) if planned >= 1 else None
+    planned = [d for d in days if scheduled(h, d) and d not in off and (d != today or d in done)]
+    return round(sum(d in done for d in planned) / len(planned) * 100) if planned else None
+
+
 async def overview(db, user_id: int, account_id: int, tz: tzinfo, today: date) -> list[dict]:
-    """Every chosen habit with today's value, the days it was done and the streak."""
+    """Every chosen habit with today's value, its history and its chains."""
     out = []
     since = today - timedelta(days=400)
     auto: dict[str, set[date]] = {}
@@ -199,9 +309,14 @@ async def overview(db, user_id: int, account_id: int, tz: tzinfo, today: date) -
         total = (await _rows(db, "SELECT COUNT(*) FROM path_log WHERE habit_id=? AND value>=?", (h["id"], need)))[0][0]
         if spec and spec.auto:
             total = len(done)
+        off = await skips(db, h["id"])
+        first = min([date.fromisoformat(h["created"]) if h["created"] else today, *values, *done])
         week = sum(week_start(today) + timedelta(days=i) in done for i in range(7))
-        out.append({**h, "value": values.get(today, 0.0), "done": today in done, "days": done, "week": week,
-                    "streak": streak(h["kind"], h["target"], done, today), "total": total,
+        out.append({**h, "value": values.get(today, 0.0), "values": values, "done": today in done, "done_days": done,
+                    "off": off, "first": first, "week": week, "today": scheduled(h, today), "skipped": today in off,
+                    "streak": streak(h["kind"], h["target"], done, today, h["days"], off),
+                    "best": best_streak(h["kind"], h["target"], done, today, h["days"], off),
+                    "rate": rate(h, done, off, first, today), "total": total,
                     "money": bool(spec and spec.money), "auto": bool(spec and spec.auto),
                     "step": (spec.step if spec else 0) or h["target"], "saved": h["price"] * total})
     return out
@@ -232,25 +347,43 @@ async def delete_goal(db, user_id: int, goal_id: int) -> bool:
     return cur.rowcount > 0
 
 
-async def remind_on(db, user_id: int) -> bool:
-    rows = await _rows(db, "SELECT remind FROM path_settings WHERE user_id=?", (user_id,))
-    return bool(rows[0][0]) if rows else True
+_SETTINGS = {"remind": 1, "morning": "", "evening": "21:00", "last_reminded": None, "last_morning": None}
 
 
-async def set_remind(db, user_id: int, on: bool) -> None:
-    await _write(db, "INSERT INTO path_settings(user_id, remind) VALUES (?,?) "
-                     "ON CONFLICT(user_id) DO UPDATE SET remind=excluded.remind", (user_id, int(on)))
+async def settings_of(db, user_id: int) -> dict:
+    rows = await _rows(db, f"SELECT {', '.join(_SETTINGS)} FROM path_settings WHERE user_id=?", (user_id,))
+    return dict(zip(_SETTINGS, rows[0])) if rows else dict(_SETTINGS)
 
 
-async def reminded(db, user_id: int) -> str:
-    rows = await _rows(db, "SELECT last_reminded FROM path_settings WHERE user_id=?", (user_id,))
-    return (rows[0][0] or "") if rows else ""
+async def set_setting(db, user_id: int, column: str, value) -> None:
+    if column not in _SETTINGS:
+        raise KeyError(column)
+    await _write(db, f"INSERT INTO path_settings(user_id, {column}) VALUES (?,?) "
+                     f"ON CONFLICT(user_id) DO UPDATE SET {column}=excluded.{column}", (user_id, value))
 
 
-async def mark_reminded(db, user_id: int, day: date) -> None:
-    await _write(db, "INSERT INTO path_settings(user_id, last_reminded) VALUES (?,?) "
-                     "ON CONFLICT(user_id) DO UPDATE SET last_reminded=excluded.last_reminded",
-                 (user_id, day.isoformat()))
+async def sent(db, user_id: int, key: str) -> bool:
+    return bool(await _rows(db, "SELECT 1 FROM path_sent WHERE user_id=? AND key=?", (user_id, key)))
+
+
+async def mark_sent(db, user_id: int, key: str, now: datetime) -> None:
+    await _write(db, "DELETE FROM path_sent WHERE at<?", ((now - timedelta(days=3)).isoformat(),))
+    await _write(db, "INSERT OR IGNORE INTO path_sent(user_id, key, at) VALUES (?,?,?)", (user_id, key, now.isoformat()))
+
+
+async def snooze(db, user_id: int, habit_id: int, at: datetime) -> None:
+    await _write(db, "INSERT OR REPLACE INTO path_snooze(user_id, habit_id, at) VALUES (?,?,?)",
+                 (user_id, habit_id, at.isoformat()))
+
+
+async def snoozed(db, user_id: int, now: datetime) -> set[int]:
+    """Habits whose postponed reminder has come due."""
+    return {r[0] for r in await _rows(db, "SELECT habit_id FROM path_snooze WHERE user_id=? AND at<=?",
+                                      (user_id, now.isoformat()))}
+
+
+async def unsnooze(db, user_id: int, habit_id: int) -> None:
+    await _write(db, "DELETE FROM path_snooze WHERE user_id=? AND habit_id=?", (user_id, habit_id))
 
 
 async def people(db) -> list[int]:

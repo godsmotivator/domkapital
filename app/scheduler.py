@@ -9,7 +9,6 @@ from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 from .maincur import view as main_view
-from .mypath.chat import send_reminders as path_reminders
 from . import alerts, debts
 from .access import Access
 from .bills import due_reminders
@@ -82,10 +81,6 @@ async def tick(bot: Bot, db: Database, settings: Settings, rates, now=None) -> N
     for user_id, week, text in await due_digests(db, settings, now, rates):
         if await _send(bot, access, user_id, text):
             await db.mark_digest(user_id, week)
-    try:  # last and on its own: nothing about money waits for it
-        await path_reminders(bot, db, settings, moment)
-    except Exception:
-        log.exception("«Мой путь» reminders failed")
 
 
 def _n(v: float) -> str:

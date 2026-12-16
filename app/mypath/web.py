@@ -5,6 +5,7 @@ used for the time zone, the main currency and the two habits that tick themselve
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta, timezone
 
 from aiohttp import web
@@ -12,10 +13,56 @@ from aiohttp import web
 from .. import maincur
 from ..currencies import SYMBOLS
 from ..tz import user_tz
-from . import store
-from .catalog import CATALOG, GROUPS
+from . import stats, store
+from .catalog import CATALOG, COLORS, GROUPS, LOOK, PARTS
 
 BACK_DAYS, CALENDAR_DAYS = 31, 35
+_CLOCK = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_COLOR = re.compile(r"^#[0-9a-f]{6}$", re.IGNORECASE)
+MAX_TIMES = 6
+
+
+def _clock(value) -> str:
+    text = str(value)
+    if not _CLOCK.match(text):
+        raise ValueError("bad time")
+    return text
+
+
+def _text(value, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _settings_of_habit(body: dict) -> dict:
+    """The parts of a habit a person may change, each checked."""
+    out: dict = {}
+    if "color" in body:
+        if not _COLOR.match(str(body["color"])):
+            raise ValueError("bad colour")
+        out["color"] = str(body["color"])
+    if "days" in body:
+        days = str(body["days"])
+        if len(days) != 7 or set(days) - {"0", "1"} or "1" not in days:
+            raise ValueError("bad days")
+        out["days"] = days
+    if "part" in body:
+        if body["part"] not in PARTS:
+            raise ValueError("bad part")
+        out["part"] = body["part"]
+    if "times" in body:
+        times = body["times"]
+        if not isinstance(times, list) or len(times) > MAX_TIMES:
+            raise ValueError("bad times")
+        out["times"] = ",".join(sorted({_clock(t) for t in times}))
+    if "every" in body:
+        every = int(body["every"])
+        if every and not 30 <= every <= 720:
+            raise ValueError("bad interval")
+        out["every"] = every
+    for key in ("start", "finish"):
+        if key in body:
+            out[key] = _clock(body[key])
+    return out
 
 
 def _bad(code: str = "bad_request", status: int = 400) -> web.Response:
@@ -56,35 +103,79 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
         today, tz = await today_of(account)
         shown = await money_view(account)
         rows = await store.overview(db, me, account, tz, today)
+        summary = stats.summary(rows, today)
+        summary["saved"] = round(shown.show(summary["saved"]), 2)
         first = today - timedelta(days=CALENDAR_DAYS - 1)
-        habits = [{**h, "days": sorted(d.isoformat() for d in h["days"] if d >= first),
-                   "price": round(shown.show(h["price"]), 2), "saved": round(shown.show(h["saved"]), 2)} for h in rows]
+        older = today - timedelta(days=stats.DAYS - 1)
+        habits = []
+        for h in rows:
+            values = {d.isoformat(): v for d, v in h["values"].items() if d >= first}
+            habits.append({
+                **{k: v for k, v in h.items() if k not in ("values", "done_days", "off", "first", "user_id")},
+                "log": values, "since": h["first"].isoformat(),
+                "days_done": sorted(d.isoformat() for d in h["done_days"] if d >= older),
+                "days_off": sorted(d.isoformat() for d in h["off"] if d >= older),
+                "times": [t for t in h["times"].split(",") if t],
+                "price": round(shown.show(h["price"]), 2), "saved": round(shown.show(h["saved"]), 2)})
         chosen = {h["slug"] for h in rows}
+        prefs = await store.settings_of(db, me)
         return web.json_response({
-            "today": today.isoformat(), "symbol": SYMBOLS.get(shown.code, shown.code), "habits": habits,
-            "groups": GROUPS, "remind": await store.remind_on(db, me), "goals": await store.goals(db, me),
+            "today": today.isoformat(), "now": datetime.now(timezone.utc).astimezone(tz).strftime("%H:%M"),
+            "tz": tz.key, "symbol": SYMBOLS.get(shown.code, shown.code), "habits": habits, "summary": summary,
+            "groups": GROUPS, "parts": PARTS, "colors": COLORS, "goals": await store.goals(db, me),
+            "remind": bool(prefs["remind"]), "evening": prefs["evening"], "morning": prefs["morning"],
             "catalog": [{"slug": h.slug, "group": h.group, "icon": h.icon, "name": h.name,
-                         "chosen": h.slug in chosen} for h in CATALOG]})
+                         "color": LOOK[h.slug][1], "chosen": h.slug in chosen} for h in CATALOG]})
 
     @routes.post("/api/path/habit")
     async def add_habit(request: web.Request):
         body = await body_of(request)
+        extra = _settings_of_habit(body)
+        kind = "count" if body.get("kind") == "count" else "check"
+        target = _number(body.get("target") or 1, 1) if kind == "count" else 1
         hid = await store.add_habit(db, request["me"], slug=str(body.get("slug") or "")[:20],
-                                    name=str(body.get("name") or ""), icon=str(body.get("icon") or "⭐"))
-        return web.json_response({"id": hid}) if hid else _bad("not_added")
+                                    name=str(body.get("name") or ""), icon=_text(body.get("icon"), 8) or "⭐",
+                                    kind=kind, target=target, unit=_text(body.get("unit"), 12))
+        if not hid:
+            return _bad("not_added")
+        await store.set_habit(db, request["me"], hid, **extra)
+        return web.json_response({"id": hid})
 
     @routes.patch("/api/path/habit")
     async def edit_habit(request: web.Request):
         body = await body_of(request)
-        target = _number(body["target"], 1) if "target" in body else None
-        price = None
+        me, hid = request["me"], _id(body.get("id"))
+        fields = _settings_of_habit(body)
+        old = await store.habit(db, me, hid)
+        if old is None:
+            return _bad("not_found", 404)
+        if "target" in body:
+            fields["target"] = _number(body["target"], 1)
         if "price" in body:
             shown = await money_view(request["uid"])
             if shown.broken:
                 return _bad("no_rate", 503)
-            price = shown.lari(_number(body["price"], 0, 1e9))
-        ok = await store.set_habit(db, request["me"], _id(body.get("id")), target, price)
-        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+            fields["price"] = shown.lari(_number(body["price"], 0, 1e9))
+        if not old["slug"]:   # only the person's own habits can be renamed
+            if _text(body.get("name"), store.MAX_NAME):
+                fields["name"] = _text(body["name"], store.MAX_NAME)
+            if _text(body.get("icon"), 8):
+                fields["icon"] = _text(body["icon"], 8)
+        await store.set_habit(db, me, hid, **fields)
+        return web.json_response({"ok": True})
+
+    @routes.post("/api/path/skip")
+    async def skip(request: web.Request):
+        body = await body_of(request)
+        h = await store.habit(db, request["me"], _id(body.get("id")))
+        if h is None:
+            return _bad("not_found", 404)
+        today, _ = await today_of(request["uid"])
+        day = date.fromisoformat(str(body.get("day") or today.isoformat()))
+        if not today - timedelta(days=BACK_DAYS + 4) <= day <= today:
+            return _bad("bad_day")
+        await store.set_skip(db, request["me"], h["id"], day, bool(body.get("on")))
+        return web.json_response({"ok": True})
 
     @routes.delete("/api/path/habit")
     async def delete_habit(request: web.Request):
@@ -124,8 +215,16 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
         ok = await store.delete_goal(db, request["me"], _id(request.query.get("id")))
         return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
 
-    @routes.post("/api/path/remind")
-    async def remind(request: web.Request):
+    @routes.patch("/api/path/settings")
+    async def prefs(request: web.Request):
         body = await body_of(request)
-        await store.set_remind(db, request["me"], bool(body.get("on")))
+        me = request["me"]
+        morning = (_clock(body["morning"]) if body["morning"] else "") if "morning" in body else None
+        evening = _clock(body["evening"]) if "evening" in body else None
+        if "remind" in body:
+            await store.set_setting(db, me, "remind", int(bool(body["remind"])))
+        if morning is not None:
+            await store.set_setting(db, me, "morning", morning)
+        if evening is not None:
+            await store.set_setting(db, me, "evening", evening)
         return web.json_response({"ok": True})
