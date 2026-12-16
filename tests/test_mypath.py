@@ -97,7 +97,7 @@ async def test_chat_marks_and_money_together(h):  # noqa: F811
     view = await bot.say("мой путь")
     assert "сегодня 2 из 3" in view and "✅ 🧾 Записать траты" in view   # ticked by the record itself
     water = next(x for x in await store.habits(db, USER.id) if x["slug"] == "water")
-    await bot.press(f"pw:u:{water['id']}:{datetime.now(timezone.utc).date().isoformat()}:0")
+    await bot.press(f"pw:u:{water['id']}:{datetime.now(timezone(timedelta(hours=4))).date().isoformat()}:0")
     assert "0 из 8" in await bot.say("/path")
 
 
