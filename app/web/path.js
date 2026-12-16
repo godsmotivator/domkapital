@@ -5,7 +5,7 @@
   const wrap = document.querySelector(".wrap"), nav = document.querySelector(".nav");
   if (!wrap || !nav) return;
 
-  const TABS = [["today", "✅", "Сегодня"], ["med", "🧘", "Медитация"], ["diary", "📔", "Дневник"], ["stats", "📊", "Прогресс"], ["prefs", "⚙️", "Настройки"]];
+  const TABS = [["today", "✅", "Сегодня"], ["med", "🧘", "Медитация"], ["diary", "📔", "Дневник"], ["tasks", "⏰", "Дела"], ["stats", "📊", "Прогресс"], ["prefs", "⚙️", "Настройки"]];
   const WEEK = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
   const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
   const ICONS = ["⭐", "🧘", "🏃", "🚴", "🏊", "🥗", "🍎", "☕", "💊", "🦷", "🧴", "🛏️", "📚", "✍️", "🎸", "🎨", "🌍", "💼", "🧹", "🌱", "🙏", "❤️", "👨‍👩‍👧", "📞"];
@@ -38,11 +38,19 @@
   function drawBar() {
     const box = el("div", "in");
     for (const [key, icon, title] of TABS) {
+      if (key === "tasks") box.append(quitButton());   // the middle, like on the money side
       const b = button(tab === key ? "on" : "", "", () => { if (tab !== key) { tab = key; haptic("tap"); window.scrollTo(0, 0); render(); } });
       b.append(el("span", "p-navicon", icon), el("span", "", title));
       box.append(b);
     }
     bar.replaceChildren(box);
+  }
+
+  function quitButton() {
+    const b = button("fab", "", () => { haptic("tap"); if (tg) tg.close(); });
+    b.setAttribute("aria-label", "Закрыть приложение");
+    b.innerHTML = '<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9.5 6 6 6-6"/></svg></span>';
+    return b;
   }
 
   async function load(quiet) {
@@ -270,7 +278,7 @@
   /* ---------- diary ---------- */
   const FACES = ["😣", "😕", "😐", "🙂", "😌"];
   let diary = null, draft = "", draftMood = 0, query = "", onDay = "", diaryBox = null, pastBox = null;
-  const SUBS = [["diary", "📔 Дневник"], ["ideas", "💡 Идеи"], ["remind", "⏰ Напомнить"]];
+  const SUBS = [["diary", "📔 Дневник"], ["ideas", "💡 Идеи"]];
   const REPEAT = [["", "Один раз"], ["day", "Каждый день"], ["week", "Каждую неделю"], ["month", "Каждый месяц"], ["year", "Каждый год"]];
   let sub = "diary", memos = null, memoDraft = "", memoKind = "idea", tasks = null, subBox = null;
 
@@ -476,7 +484,7 @@
     });
   }
   function drawTasks() {
-    if (!subBox || !subBox.isConnected || !tasks || sub !== "remind") return;
+    if (!subBox || !subBox.isConnected || !tasks || tab !== "tasks") return;
     subBox.replaceChildren();
     const row = t => {
       const card = button("d-entry" + (t.past ? " d-gone" : ""), "", () => openTask(t)), head = el("div", "d-head");
@@ -486,13 +494,19 @@
       return card;
     };
     const waiting = tasks.tasks.filter(t => !t.past), past = tasks.tasks.filter(t => t.past);
-    for (const t of waiting) subBox.append(row(t));
-    if (!waiting.length) subBox.append(el("div", "empty", "Ничего не запланировано."));
-    if (past.length) { subBox.append(el("div", "label", "Уже напоминал")); for (const t of past) subBox.append(row(t)); }
+    const tomorrow = shiftIso(tasks.today, 1);
+    const groups = [["Сегодня", waiting.filter(t => t.day === tasks.today)], ["Завтра", waiting.filter(t => t.day === tomorrow)],
+      ["Позже", waiting.filter(t => t.day > tomorrow)], ["Без времени", waiting.filter(t => !t.day)], ["Уже напоминал", past]];
+    for (const [title, list] of groups) {
+      if (!list.length) continue;
+      subBox.append(el("div", "label", title));
+      for (const t of list) subBox.append(row(t));
+    }
+    if (!waiting.length) subBox.prepend(el("div", "empty", "Ничего не запланировано."));
   }
   function renderTasks() {
     subBox = el("div");
-    root.append(button("btn", "＋ Новое напоминание", () => tasks && openTask(null)),
+    root.append(button("btn p-add", "＋ Новое напоминание", () => tasks && openTask(null)),
       el("div", "hint d-say", "🎙 Голосом: «напомни завтра в 10 позвонить маме», «напоминай каждый день в 9 пить таблетки»."), subBox);
     drawTasks(); loadTasks();
   }
@@ -501,7 +515,7 @@
     const tabs = el("div", "seg m-tabs");
     for (const [key, title] of SUBS) tabs.append(button(sub === key ? "on" : "", title, () => { if (sub !== key) { sub = key; haptic("tap"); window.scrollTo(0, 0); render(); } }));
     root.append(tabs);
-    ({diary: renderDiary, ideas: renderMemos, remind: renderTasks})[sub]();
+    ({diary: renderDiary, ideas: renderMemos})[sub]();
   }
   function renderDiary() {
     const write = el("div", "d-new");
@@ -615,7 +629,7 @@
   function render() {
     const y = window.scrollY;
     root.replaceChildren();
-    ({today: renderToday, med: () => window.PathMeditation.render(root), diary: renderNotes, stats: () => { renderStats(); renderAwards(); }, prefs: renderPrefs})[tab]();
+    ({today: renderToday, med: () => window.PathMeditation.render(root), diary: renderNotes, tasks: renderTasks, stats: () => { renderStats(); renderAwards(); }, prefs: renderPrefs})[tab]();
     drawBar();
     window.scrollTo(0, y);
   }
@@ -843,7 +857,8 @@
   const again = () => {
     if (mode !== "path" || document.hidden || $("sheetBg").classList.contains("on")) return;
     load(true);
-    if (tab === "diary") ({diary: loadDiary, ideas: loadMemos, remind: loadTasks})[sub]();
+    if (tab === "diary") ({diary: loadDiary, ideas: loadMemos})[sub]();
+    if (tab === "tasks") loadTasks();
   };
   document.addEventListener("visibilitychange", again);
   window.addEventListener("focus", again);
@@ -854,8 +869,10 @@
   drawSwitch();
   if (location.search.includes("go=meditate")) {   // «Минута тишины» under a bell
     tab = "med"; window.PathMeditation.quick(); show("path");
-  } else if (/go=(ideas|remind)/.test(location.search)) {
-    tab = "diary"; sub = location.search.includes("go=remind") ? "remind" : "ideas"; show("path");
+  } else if (location.search.includes("go=remind")) {
+    tab = "tasks"; show("path");
+  } else if (location.search.includes("go=ideas")) {
+    tab = "diary"; sub = "ideas"; show("path");
   } else if (location.search.includes("go=diary")) {
     tab = "diary"; show("path");
   } else if (saved === "path") show("path");
