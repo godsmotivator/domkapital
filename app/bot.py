@@ -26,7 +26,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .digest import build_digest
 from .llm import LLMClient, guess_unknown
-from .mypath import chat as path_chat, reminders as path_reminders
+from .mypath import chat as path_chat, journal as path_journal, reminders as path_reminders
 from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
@@ -82,6 +82,7 @@ HELP = (
     "/backup — копия ваших данных файлом (владельцу, и так приходит раз в неделю)\n"
     "/users — пригласить или отключить людей (только владелец)\n"
     "/path — «Мой путь»: привычки для здоровья, энергии и денег («сделал зарядку»)\n"
+    "/diary — дневник: скажите «дневник» и говорите\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -285,7 +286,15 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         paid = whole if amount >= debt["remaining"] else min(shown.lari(amount), whole)
         return {**debt, "remaining": whole}, paid
 
-    async def handle_text(msg: Message, text: str) -> None:
+    async def handle_text(msg: Message, text: str, said: str = "") -> None:
+        try:  # the diary first: an entry may be long, and its numbers are not money
+            if await diary.take(msg, said or text):
+                return
+        except Exception:
+            log.exception("The diary failed")
+            if path_journal.parse(said or text) is not None:   # meant for the diary: never an expense
+                await msg.answer("📔 Не получилось сохранить запись. Попробуйте ещё раз.")
+                return
         if len(text) > MAX_TEXT:
             await msg.answer(f"Слишком длинное сообщение. Уложитесь в {MAX_TEXT} знаков.")
             return
@@ -1048,6 +1057,12 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
 
     path = path_chat.PathChat(db, settings, acc)
     path_chat.register(router, path, handle_money)
+    diary = path_journal.JournalChat(db, settings, acc)
+    path_journal.register(router, diary, handle_money)
+
+    @router.message(Command("diary", "dnevnik"))
+    async def diary_cmd(msg: Message, command: CommandObject) -> None:
+        await diary.take(msg, "дневник: " + command.args if command.args else "дневник")
 
     # --- voice and text --------------------------------------------------------
     @router.message(F.voice)
@@ -1072,8 +1087,8 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         if not text:
             await msg.answer("Не расслышал, попробуйте ещё раз.")
             return
-        await msg.answer(f"🎙 «{text}»")
-        await handle_text(msg, normalize_speech(text))  # «142, 21» is one sum
+        await msg.answer(f"🎙 «{text[:3900]}»")
+        await handle_text(msg, normalize_speech(text), said=text)  # «142, 21» is one sum
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def text(msg: Message) -> None:

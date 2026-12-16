@@ -13,7 +13,7 @@ from aiohttp import web
 from .. import maincur
 from ..currencies import SYMBOLS
 from ..tz import user_tz
-from . import meditation, stats, store
+from . import journal, meditation, stats, store
 from .catalog import CATALOG, COLORS, GROUPS, LOOK, PARTS
 
 BACK_DAYS, CALENDAR_DAYS = 31, 35
@@ -293,3 +293,42 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
             fields["days"] = _settings_of_habit({"days": body["days"]})["days"]
         await meditation.set_bell(db, request["me"], **fields)
         return web.json_response({"ok": True})
+
+    # --- the diary ------------------------------------------------------------
+    def _entry_text(value) -> str:
+        if not isinstance(value, str) or not value.strip() or len(value) > journal.MAX_ENTRY:
+            raise ValueError("bad text")
+        return value.strip()
+
+    @routes.get("/api/path/journal")
+    async def journal_get(request: web.Request):
+        today, tz = await today_of(request["uid"])
+        rows = await journal.entries(db, request["me"])
+        for row in rows:
+            row["time"] = datetime.fromisoformat(row.pop("at")).astimezone(tz).strftime("%H:%M")
+        return web.json_response({"today": today.isoformat(), "entries": rows})
+
+    @routes.post("/api/path/journal")
+    async def journal_add(request: web.Request):
+        body = await body_of(request)
+        text = _entry_text(body.get("text"))
+        mood = int(_number(body.get("mood", 0), 0, 5))
+        today, _ = await today_of(request["uid"])
+        eid = await journal.add(db, request["me"], today, text, datetime.now(timezone.utc), mood)
+        return web.json_response({"id": eid})
+
+    @routes.patch("/api/path/journal")
+    async def journal_edit(request: web.Request):
+        body = await body_of(request)
+        fields: dict = {}
+        if "text" in body:
+            fields["text"] = _entry_text(body["text"])
+        if "mood" in body:
+            fields["mood"] = int(_number(body["mood"], 0, 5))
+        ok = await journal.update(db, request["me"], _id(body.get("id")), **fields)
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.delete("/api/path/journal")
+    async def journal_delete(request: web.Request):
+        ok = await journal.delete(db, request["me"], _id(request.query.get("id")))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)

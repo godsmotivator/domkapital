@@ -5,7 +5,7 @@
   const wrap = document.querySelector(".wrap"), nav = document.querySelector(".nav");
   if (!wrap || !nav) return;
 
-  const TABS = [["today", "✅", "Сегодня"], ["med", "🧘", "Медитация"], ["stats", "📊", "Прогресс"], ["awards", "🏆", "Награды"], ["prefs", "⚙️", "Настройки"]];
+  const TABS = [["today", "✅", "Сегодня"], ["med", "🧘", "Медитация"], ["diary", "📔", "Дневник"], ["stats", "📊", "Прогресс"], ["prefs", "⚙️", "Настройки"]];
   const WEEK = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
   const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
   const ICONS = ["⭐", "🧘", "🏃", "🚴", "🏊", "🥗", "🍎", "☕", "💊", "🦷", "🧴", "🛏️", "📚", "✍️", "🎸", "🎨", "🌍", "💼", "🧹", "🌱", "🙏", "❤️", "👨‍👩‍👧", "📞"];
@@ -267,6 +267,84 @@
     root.append(hero, el("div", "label", "Награды: " + got + " из " + s.awards.length), grid);
   }
 
+  /* ---------- diary ---------- */
+  const FACES = ["😣", "😕", "😐", "🙂", "😌"];
+  let diary = null, draft = "", draftMood = 0, query = "", diaryBox = null;
+
+  async function loadDiary() {
+    try {
+      const fresh = await api("/api/path/journal");
+      const same = JSON.stringify(fresh) === JSON.stringify(diary);
+      diary = fresh;
+      if (!same) drawEntries();
+    } catch (e) { if (!diary && diaryBox) diaryBox.replaceChildren(el("div", "empty", "Не удалось загрузить дневник.")); }
+  }
+  async function diaryChange(method, path, body) {
+    try { await send(method, path, body); haptic("success"); await loadDiary(); return true; }
+    catch (e) { haptic("error"); toast("Не получилось, попробуйте ещё раз"); return false; }
+  }
+  function moodRow(current, pickMood) {
+    const row = el("div", "d-moods");
+    FACES.forEach((face, i) => row.append(button(current() === i + 1 ? "on" : "", face, () => {
+      pickMood(current() === i + 1 ? 0 : i + 1);
+      row.querySelectorAll("button").forEach((b, n) => b.classList.toggle("on", current() === n + 1));
+    })));
+    return row;
+  }
+  function area(value, placeholder) {
+    const t = el("textarea", "d-text"); t.value = value; t.placeholder = placeholder; t.maxLength = 4000; t.rows = 4;
+    return t;
+  }
+  function openEntry(e) {
+    openSheet(sh => {
+      let mood = e.mood;
+      const text = area(e.text, "Запись"); text.rows = 9;
+      sh.append(el("h3", "", nice(e.day) + ", " + e.time), text, moodRow(() => mood, m => mood = m),
+        button("btn", "Сохранить", async () => {
+          if (!text.value.trim()) return text.focus();
+          if (await diaryChange("PATCH", "/api/path/journal", {id: e.id, text: text.value, mood})) closeSheet();
+        }),
+        button("btn ghost", "Удалить запись", function () {
+          if (this.dataset.sure !== "1") { this.dataset.sure = "1"; this.textContent = "Точно удалить? Нажмите ещё раз"; return; }
+          diaryChange("DELETE", "/api/path/journal?id=" + e.id).then(ok => ok && closeSheet());
+        }),
+        button("btn ghost", "Закрыть", closeSheet));
+    });
+  }
+  function drawEntries() {
+    if (!diaryBox || !diaryBox.isConnected || !diary) return;
+    const q = query.trim().toLowerCase(), list = diary.entries.filter(e => !q || e.text.toLowerCase().includes(q));
+    diaryBox.replaceChildren();
+    let day = "";
+    for (const e of list) {
+      if (e.day !== day) {
+        day = e.day;
+        const title = day === diary.today ? "Сегодня" : day === shiftIso(diary.today, -1) ? "Вчера" : nice(day) + (day.slice(0, 4) === diary.today.slice(0, 4) ? "" : " " + day.slice(0, 4));
+        diaryBox.append(el("div", "label", title));
+      }
+      const card = button("d-entry", "", () => openEntry(e));
+      const head = el("div", "d-head"); head.append(el("span", "", e.time), el("span", "", e.mood ? FACES[e.mood - 1] : ""));
+      card.append(head, el("div", "d-body", e.text));
+      diaryBox.append(card);
+    }
+    if (!list.length) diaryBox.append(el("div", "empty", q ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
+  }
+  function renderDiary() {
+    const write = el("div", "d-new");
+    const text = area(draft, "О чём думаете? Что получилось, за что благодарны…");
+    text.oninput = () => draft = text.value;
+    write.append(text, moodRow(() => draftMood, m => draftMood = m), button("btn", "Сохранить запись", async () => {
+      if (!text.value.trim()) return text.focus();
+      if (await diaryChange("POST", "/api/path/journal", {text: text.value, mood: draftMood})) { draft = ""; draftMood = 0; render(); toast("Записано 📔"); }
+    }));
+    const find = input("search", query, {placeholder: "🔎 Найти в дневнике"});
+    find.className = "d-find"; find.oninput = () => { query = find.value; drawEntries(); };
+    diaryBox = el("div");
+    root.append(write, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), find, diaryBox);
+    drawEntries();
+    loadDiary();
+  }
+
   /* ---------- settings ---------- */
   function timeSetting(title, hint, on, value, save) {
     const card = el("div", "p-card p-set"), head = el("div", "p-sethead");
@@ -305,7 +383,7 @@
   function render() {
     const y = window.scrollY;
     root.replaceChildren();
-    ({today: renderToday, med: () => window.PathMeditation.render(root), stats: renderStats, awards: renderAwards, prefs: renderPrefs})[tab]();
+    ({today: renderToday, med: () => window.PathMeditation.render(root), diary: renderDiary, stats: () => { renderStats(); renderAwards(); }, prefs: renderPrefs})[tab]();
     drawBar();
     window.scrollTo(0, y);
   }
@@ -530,7 +608,11 @@
   }
 
   /* marks made in the chat show up here without reopening the app */
-  const again = () => { if (mode === "path" && !document.hidden && !$("sheetBg").classList.contains("on")) load(true); };
+  const again = () => {
+    if (mode !== "path" || document.hidden || $("sheetBg").classList.contains("on")) return;
+    load(true);
+    if (tab === "diary") loadDiary();
+  };
   document.addEventListener("visibilitychange", again);
   window.addEventListener("focus", again);
   setInterval(again, 15000);
@@ -540,5 +622,7 @@
   drawSwitch();
   if (location.search.includes("go=meditate")) {   // «Минута тишины» under a bell
     tab = "med"; window.PathMeditation.quick(); show("path");
+  } else if (location.search.includes("go=diary")) {
+    tab = "diary"; show("path");
   } else if (saved === "path") show("path");
 })();

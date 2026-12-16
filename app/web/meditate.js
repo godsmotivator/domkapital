@@ -346,7 +346,7 @@ window.PathMeditation = (() => {
     const y = window.scrollY;
     box.replaceChildren();
     const tabs = el("div", "seg m-tabs");
-    for (const [k, t] of [["sit", "Практика"], ["bell", data.bell.on ? "Колокол •" : "Колокол"], ["diary", "Дневник"]])
+    for (const [k, t] of [["sit", "Практика"], ["bell", data.bell.on ? "Колокол •" : "Колокол"], ["diary", "История"]])
       tabs.append(button(page === k ? "on" : "", t, () => { page = k; haptic("tap"); draw(); window.scrollTo(0, 0); }));
     box.append(tabs);
     if (page === "sit") drawSit();

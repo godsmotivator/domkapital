@@ -411,3 +411,49 @@ async def test_sessions_over_the_api(client):  # noqa: F811
     assert (await (await c.get("/api/path/meditation", headers=H())).json())["bell"]["count"] == 6
     assert (await c.delete(f"/api/path/session?id={sid}", headers=H())).status == 200
     assert (await c.delete(f"/api/path/session?id={sid}", headers=H())).status == 404
+
+
+# --- the diary ------------------------------------------------------------------------------
+def test_what_goes_to_the_diary():
+    from app.mypath import journal
+    assert journal.parse("Дневник. Сегодня был хороший день") == "Сегодня был хороший день"
+    assert journal.parse("запиши в дневник: заработал 200 лари") == "Заработал 200 лари"
+    assert journal.parse("Дневник сегодня гуляли с семьёй") == "Сегодня гуляли с семьёй"
+    assert journal.parse("дневник") == "" and journal.parse("Запиши в дневник.") == ""
+    for money in ("кофе 5", "купил дневник 20", "дневник 20", "дневник школьный 12 лари", "дневники 3", "такси 10"):
+        assert journal.parse(money) is None, money
+
+
+async def test_diary_in_the_chat_never_becomes_money(h):  # noqa: F811
+    from app.mypath import journal
+    bot, db = h
+    await bot.say("запиши в дневник потратил 500 на подарок, очень доволен")
+    [first] = await journal.entries(db, USER.id)
+    assert first["text"].startswith("Потратил 500") and "дневник" in bot.session.texts()[-1]
+    await bot.press(f"jr:m:{first['id']}:5")
+    assert (await journal.entries(db, USER.id))[0]["mood"] == 5
+    await bot.say("дневник")
+    await bot.say("вечером гуляли, прошли 8000 шагов")
+    assert len(await journal.entries(db, USER.id)) == 2 and await db.last(USER.id, 5) == []
+    await bot.say("кофе 5")                                        # the next message is money again
+    assert len(await db.last(USER.id, 5)) == 1 and len(await journal.entries(db, USER.id)) == 2
+    await bot.say("дневник")
+    await bot.say("такси 10")                                      # dictated by mistake: one press moves it
+    wrong = (await journal.entries(db, USER.id))[0]
+    await bot.press(f"jr:$:{wrong['id']}")
+    assert len(await db.last(USER.id, 5)) == 2 and len(await journal.entries(db, USER.id)) == 2
+    await bot.press(f"jr:d:{first['id']}")
+    assert len(await journal.entries(db, USER.id)) == 1
+
+
+async def test_diary_over_the_api(client):  # noqa: F811
+    c, db = client
+    eid = (await (await c.post("/api/path/journal", json={"text": "  первая запись  ", "mood": 4}, headers=H())).json())["id"]
+    [entry] = (await (await c.get("/api/path/journal", headers=H())).json())["entries"]
+    assert entry["text"] == "первая запись" and entry["mood"] == 4 and len(entry["time"]) == 5
+    assert (await c.patch("/api/path/journal", json={"id": eid, "text": "иначе"}, headers=H())).status == 200
+    for bad in ({"text": ""}, {"text": "я" * 4001}, {"text": "ок", "mood": 9}, {}):
+        assert (await c.post("/api/path/journal", json=bad, headers=H())).status == 400, bad
+    assert (await c.patch("/api/path/journal", json={"id": eid + 1, "text": "x"}, headers=H())).status == 404
+    assert (await c.delete(f"/api/path/journal?id={eid}", headers=H())).status == 200
+    assert (await (await c.get("/api/path/journal", headers=H())).json())["entries"] == []
