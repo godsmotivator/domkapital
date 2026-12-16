@@ -690,3 +690,15 @@ body.p-on { padding-bottom: calc(92px + env(safe-area-inset-bottom)); --pick: #0
 .d-arrow:disabled { opacity: .3; }
 .d-cal { --c: #0f9f7a; }
 .d-chosen { margin: 2px 0 4px; }
+.d-past { box-shadow: inset 3px 0 0 #0f9f7a; }
+.d-gone { opacity: .6; }
+.d-memo { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; padding: 12px 14px; border-radius: 18px; background: rgba(128,128,128,.11); }
+.d-tick { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid rgba(128,128,128,.55); background: none; padding: 0; color: #fff; font-size: 15px; line-height: 1; }
+.d-memo.done .d-tick { background: #0f9f7a; border-color: #0f9f7a; }
+.d-memo.done .d-body { text-decoration: line-through; opacity: .55; }
+.d-main { flex: 1; min-width: 0; border: 0; background: none; padding: 0; text-align: left; color: inherit; font: inherit; }
+.d-main .d-head { margin: 4px 0 0; }
+.p-root > .p-chips { margin: 6px 0 2px; }
+.d-new .btn { margin-top: 10px; }
+.sheet .p-chips { margin: 10px 0; }
+.sheet .d-finder { margin-top: 10px; }

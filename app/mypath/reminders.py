@@ -13,7 +13,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..access import Access
 from ..tz import user_tz
-from . import meditation, store
+from . import meditation, onthisday, remind, store
 
 log = logging.getLogger(__name__)
 LATE = 30            # minutes: after a restart a reminder a little overdue is still sent, an old one is not
@@ -90,6 +90,8 @@ async def _habit_reminders(bot, db, user_id: int, rows: list[dict], local: datet
 async def send_reminders(bot, db, settings, now: datetime) -> None:
     """Everything that is due this minute, only for people who still have access."""
     await meditation.ring(bot, db, settings, now)     # the bell needs no habits
+    await remind.ring(bot, db, settings, now)
+    await onthisday.ring(bot, db, settings, now)
     access = Access(db, settings.allowed_users)
     for user_id in await store.people(db):
         try:

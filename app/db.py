@@ -13,6 +13,9 @@ import aiosqlite
 from .categories import OTHER, kind_for_category, phrase_key
 from .mypath.journal import SCHEMA as JOURNAL_SCHEMA
 from .mypath.meditation import SCHEMA as MEDITATION_SCHEMA
+from .mypath.memo import SCHEMA as MEMO_SCHEMA
+from .mypath.onthisday import SCHEMA as MEMORY_SCHEMA
+from .mypath.remind import SCHEMA as TASKS_SCHEMA
 from .mypath.store import SCHEMA as PATH_SCHEMA, migrate as migrate_path
 
 SCHEMA = """
@@ -227,6 +230,7 @@ class Database:
         await migrate_path(self._conn)
         await self._conn.executescript(MEDITATION_SCHEMA)
         await self._conn.executescript(JOURNAL_SCHEMA)
+        await self._conn.executescript(MEMO_SCHEMA + MEMORY_SCHEMA + TASKS_SCHEMA)
         # migration: databases created by v1 have no `kind` column
         cur = await self._conn.execute("PRAGMA table_info(expenses)")
         cols = [r[1] for r in await cur.fetchall()]

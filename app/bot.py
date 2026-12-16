@@ -27,6 +27,7 @@ from .db import Database
 from .digest import build_digest
 from .llm import LLMClient, guess_unknown
 from .mypath import chat as path_chat, journal as path_journal, reminders as path_reminders
+from .mypath import memo as path_memo, onthisday as path_onthisday, remind as path_remind
 from .parser import Expense, normalize_numbers, normalize_speech, parse_simple
 from .rates import RateService, convert, valuate
 from .recurring import create_rules, describe, parse_command, run_due
@@ -83,6 +84,8 @@ HELP = (
     "/users — пригласить или отключить людей (только владелец)\n"
     "/path — «Мой путь»: привычки для здоровья, энергии и денег («сделал зарядку»)\n"
     "/diary — дневник: скажите «дневник» и говорите\n"
+    "/reminders — напоминания: «напомни завтра в 10 позвонить маме»\n"
+    "/ideas — идеи: «идея: …»; заметки: «заметка: …»\n"
     "/budget — лимиты по категориям (например: /budget продукты 20000)\n"
     "/tz — часовой пояс (например: /tz Europe/Moscow)\n"
     "/export — выгрузка в CSV (открывается в Excel)\n\n"
@@ -286,7 +289,30 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
         paid = whole if amount >= debt["remaining"] else min(shown.lari(amount), whole)
         return {**debt, "remaining": whole}, paid
 
+    async def own_words(msg: Message, raw: str) -> bool:
+        """Reminders, ideas and notes: they begin with their own word, and are never money."""
+        user_id = msg.from_user.id
+        if path_journal.parse(raw) is not None:
+            await path_memo.stop_waiting(db, user_id)
+            return False
+        try:
+            if await remind.take(msg, raw):
+                await path_memo.stop_waiting(db, user_id)
+                await path_journal.stop_waiting(db, user_id)
+                return True
+            if await memo.take(msg, raw):
+                await path_journal.stop_waiting(db, user_id)
+                return True
+        except Exception:
+            log.exception("Reminders or notes failed")
+            if path_memo.parse(raw) is not None or path_remind.parse(raw, datetime.now(timezone.utc)) is not None:
+                await msg.answer("Не получилось сохранить. Попробуйте ещё раз.")
+                return True
+        return False
+
     async def handle_text(msg: Message, text: str, said: str = "") -> None:
+        if await own_words(msg, said or text):
+            return
         try:  # the diary first: an entry may be long, and its numbers are not money
             if await diary.take(msg, said or text):
                 return
@@ -1059,6 +1085,11 @@ def build_router(settings: Settings, db: Database, llm: LLMClient | None, rates:
     path_chat.register(router, path, handle_money)
     diary = path_journal.JournalChat(db, settings, acc)
     path_journal.register(router, diary, handle_money)
+    remind = path_remind.RemindChat(db, settings, acc)
+    path_remind.register(router, remind)
+    memo = path_memo.MemoChat(db, settings, acc)
+    path_memo.register(router, memo, handle_money)
+    path_onthisday.register(router, db)
 
     @router.message(Command("diary", "dnevnik"))
     async def diary_cmd(msg: Message, command: CommandObject) -> None:

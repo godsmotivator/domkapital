@@ -6,14 +6,14 @@ used for the time zone, the main currency and the two habits that tick themselve
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from aiohttp import web
 
 from .. import maincur
 from ..currencies import SYMBOLS
 from ..tz import user_tz
-from . import journal, meditation, stats, store
+from . import journal, meditation, memo, onthisday, remind, stats, store
 from .catalog import CATALOG, COLORS, GROUPS, LOOK, PARTS
 
 BACK_DAYS, CALENDAR_DAYS = 31, 35
@@ -124,6 +124,7 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
             "tz": tz.key, "symbol": SYMBOLS.get(shown.code, shown.code), "habits": habits, "summary": summary,
             "groups": GROUPS, "parts": PARTS, "colors": COLORS, "goals": await store.goals(db, me),
             "remind": bool(prefs["remind"]), "evening": prefs["evening"], "morning": prefs["morning"],
+            "onthisday": await onthisday.is_on(db, me),
             "catalog": [{"slug": h.slug, "group": h.group, "icon": h.icon, "name": h.name,
                          "color": LOOK[h.slug][1], "chosen": h.slug in chosen} for h in CATALOG]})
 
@@ -221,6 +222,8 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
         me = request["me"]
         morning = (_clock(body["morning"]) if body["morning"] else "") if "morning" in body else None
         evening = _clock(body["evening"]) if "evening" in body else None
+        if "onthisday" in body:
+            await onthisday.switch(db, me, bool(body["onthisday"]))
         if "remind" in body:
             await store.set_setting(db, me, "remind", int(bool(body["remind"])))
         if morning is not None:
@@ -306,7 +309,8 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
         rows = await journal.entries(db, request["me"])
         for row in rows:
             row["time"] = datetime.fromisoformat(row.pop("at")).astimezone(tz).strftime("%H:%M")
-        return web.json_response({"today": today.isoformat(), "entries": rows})
+        past = [{"label": label, "id": e["id"]} for label, e in onthisday.pick(rows, today)]
+        return web.json_response({"today": today.isoformat(), "entries": rows, "memory": past[:6]})
 
     @routes.post("/api/path/journal")
     async def journal_add(request: web.Request):
@@ -331,4 +335,91 @@ def register(routes: web.RouteTableDef, db, settings, rates) -> None:
     @routes.delete("/api/path/journal")
     async def journal_delete(request: web.Request):
         ok = await journal.delete(db, request["me"], _id(request.query.get("id")))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    # --- ideas and notes ------------------------------------------------------
+    def _kind(value) -> str:
+        if value not in memo.KINDS:
+            raise ValueError("bad kind")
+        return value
+
+    @routes.get("/api/path/memos")
+    async def memos_get(request: web.Request):
+        today, tz = await today_of(request["uid"])
+        rows = await memo.memos(db, request["me"])
+        for row in rows:
+            row["time"] = datetime.fromisoformat(row.pop("at")).astimezone(tz).strftime("%H:%M")
+        return web.json_response({"today": today.isoformat(), "memos": rows})
+
+    @routes.post("/api/path/memos")
+    async def memos_add(request: web.Request):
+        body = await body_of(request)
+        today, _ = await today_of(request["uid"])
+        mid = await memo.add(db, request["me"], _kind(body.get("kind")), today, _entry_text(body.get("text")),
+                             datetime.now(timezone.utc))
+        return web.json_response({"id": mid})
+
+    @routes.patch("/api/path/memos")
+    async def memos_edit(request: web.Request):
+        body = await body_of(request)
+        fields: dict = {}
+        if "text" in body:
+            fields["text"] = _entry_text(body["text"])
+        if "done" in body:
+            fields["done"] = int(bool(body["done"]))
+        if "kind" in body:
+            fields["kind"] = _kind(body["kind"])
+        ok = await memo.update(db, request["me"], _id(body.get("id")), **fields)
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.delete("/api/path/memos")
+    async def memos_delete(request: web.Request):
+        ok = await memo.delete(db, request["me"], _id(request.query.get("id")))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    # --- reminders about things to do -----------------------------------------
+    def _task(body: dict, tz) -> tuple[str, datetime, str]:
+        text = _text(body.get("text"), remind.MAX_TEXT)
+        period = str(body.get("period") or "")
+        if not text or period not in remind.PERIODS:
+            raise ValueError("bad reminder")
+        at = datetime.combine(date.fromisoformat(str(body.get("day"))),
+                              time.fromisoformat(_clock(body.get("time"))), tz)
+        now = datetime.now(timezone.utc)
+        if period:
+            for _ in range(5000):
+                if at > now:
+                    break
+                at = remind.following(at, period, at.day)
+        if not now < at < now + timedelta(days=3700):
+            raise ValueError("bad time")
+        return text, at, period
+
+    @routes.get("/api/path/tasks")
+    async def tasks_get(request: web.Request):
+        today, tz = await today_of(request["uid"])
+        out = []
+        for t in await remind.tasks(db, request["me"]):
+            at = datetime.fromisoformat(t["at"]).astimezone(tz) if t["at"] else None
+            out.append({"id": t["id"], "text": t["text"], "period": t["period"], "past": bool(t["sent"]),
+                        "day": at.date().isoformat() if at else "", "time": f"{at:%H:%M}" if at else ""})
+        return web.json_response({"today": today.isoformat(), "tasks": out})
+
+    @routes.post("/api/path/tasks")
+    async def tasks_add(request: web.Request):
+        body = await body_of(request)
+        _, tz = await today_of(request["uid"])
+        tid = await remind.add(db, request["me"], *_task(body, tz))
+        return web.json_response({"id": tid}) if tid else _bad("not_added")
+
+    @routes.patch("/api/path/tasks")
+    async def tasks_edit(request: web.Request):
+        body = await body_of(request)
+        _, tz = await today_of(request["uid"])
+        ok = await remind.change(db, request["me"], _id(body.get("id")), *_task(body, tz))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.delete("/api/path/tasks")
+    async def tasks_delete(request: web.Request):
+        ok = await remind.delete(db, request["me"], _id(request.query.get("id")))
         return web.json_response({"ok": True}) if ok else _bad("not_found", 404)

@@ -5,7 +5,7 @@ import pytest
 from aiogram.methods import SendMessage
 
 from app.api import make_app
-from app.mypath import doubt, phrases, store
+from app.mypath import doubt, memo, onthisday, phrases, remind, store
 from app.mypath.catalog import CATALOG
 from app.mypath.reminders import send_reminders
 from app.offsite import owner_copy
@@ -457,3 +457,124 @@ async def test_diary_over_the_api(client):  # noqa: F811
     assert (await c.patch("/api/path/journal", json={"id": eid + 1, "text": "x"}, headers=H())).status == 404
     assert (await c.delete(f"/api/path/journal?id={eid}", headers=H())).status == 200
     assert (await (await c.get("/api/path/journal", headers=H())).json())["entries"] == []
+
+
+# --- reminders, ideas and «в этот день» ---------------------------------------
+NOON = datetime(2026, 12, 16, 12, 0, tzinfo=timezone(timedelta(hours=4)))     # a Wednesday
+
+
+@pytest.mark.parametrize("text, what, at, period", [
+    ("напомни завтра в 10 позвонить маме", "Позвонить маме", (12, 17, 10, 0), ""),
+    ("Напомни мне позвонить маме завтра в 10:30.", "Позвонить маме", (12, 17, 10, 30), ""),
+    ("завтра в 9 утра напомни выпить таблетку", "Выпить таблетку", (12, 17, 9, 0), ""),
+    ("напомни в 5 забрать посылку", "Забрать посылку", (12, 16, 17, 0), ""),
+    ("напомни в 8 вечера полить цветы", "Полить цветы", (12, 16, 20, 0), ""),
+    ("напомни в 9 позвонить врачу", "Позвонить врачу", (12, 16, 21, 0), ""),
+    ("напомни через 20 минут выключить духовку", "Выключить духовку", (12, 16, 12, 20), ""),
+    ("напомни через два часа вынести мусор", "Вынести мусор", (12, 16, 14, 0), ""),
+    ("напомни через полчаса проверить почту", "Проверить почту", (12, 16, 12, 30), ""),
+    ("напомни 20 декабря поздравить Анну", "Поздравить Анну", (12, 20, 9, 0), ""),
+    ("напомни в пятницу в 15:00 что надо забрать костюм", "Забрать костюм", (12, 18, 15, 0), ""),
+    ("напоминай каждый день в 9 пить витамины", "Пить витамины", (12, 17, 9, 0), "day"),
+    ("напомни каждый понедельник в 11 планёрка", "Планёрка", (12, 21, 11, 0), "week"),
+    ("напомни купить 2 билета завтра", "Купить 2 билета", (12, 17, 9, 0), ""),
+    ("напомни в 18:00 оплатить интернет", "Оплатить интернет", (12, 16, 18, 0), ""),
+    ("напомни завтра вечером купить молоко", "Купить молоко", (12, 17, 19, 0), ""),
+])
+def test_reminder_phrases(text, what, at, period):
+    found = remind.parse(text, NOON)
+    assert found and found["what"] == what and found["period"] == period
+    month, day, hour, minute = at
+    assert found["at"] == datetime(2026, month, day, hour, minute, tzinfo=NOON.tzinfo)
+
+
+@pytest.mark.parametrize("text", MONEY + [
+    "напомни оплатить аренду 1200 5 числа каждый месяц", "напомни о оплате кредита 500 до 1",
+    "напомни оплатить интернет 50 15 числа", "напомни интернет 50 15 числа", "напомни оплатить свет",
+    "напомни аренда 1200 5 числа каждый месяц", "напомни счёт за свет 80 завтра", "я просил напомнить 20",
+])
+def test_money_is_not_a_reminder(text):
+    assert remind.parse(text, NOON) is None
+
+
+def test_reminder_without_a_time_asks():
+    assert remind.parse("напомни позвонить маме", NOON) == {"what": "Позвонить маме", "at": None, "period": ""}
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Идея: сделать подарок своими руками", ("idea", "Сделать подарок своими руками")),
+    ("запиши идею открыть кофейню", ("idea", "Открыть кофейню")),
+    ("заметка код от ворот 4512, не забыть", ("note", "Код от ворот 4512, не забыть")),
+    ("идея", ("idea", "")), ("идея подарка 50 лари", None), ("кофе 8", None), ("идеальный кофе 8", None),
+    ("отличная идея: кофе 8", None),
+])
+def test_what_is_an_idea(text, expected):
+    assert memo.parse(text) == expected
+
+
+def test_on_this_day():
+    today = date(2026, 12, 16)
+
+    def e(day, i):
+        return {"id": i, "day": day, "text": "x", "mood": 0}
+    old = [e("2026-12-16", 9), e("2026-12-09", 8), e("2026-11-16", 7), e("2026-06-16", 6), e("2025-12-16", 5),
+           e("2024-12-16", 4), e("2024-12-15", 3)]
+    assert [(label, x["id"]) for label, x in onthisday.pick(old, today)] == [
+        ("2 года назад", 4), ("год назад", 5), ("полгода назад", 6), ("месяц назад", 7)]
+    assert [label for label, _ in onthisday.pick([e("2026-12-09", 1)], today)] == ["неделю назад"]
+    assert onthisday.pick([], today) == [] and onthisday.pick([e("2026-11-30", 1)], date(2026, 12, 31)) == []
+
+
+async def test_reminders_and_ideas_in_chat_never_become_money(h):  # noqa: F811
+    bot, db = h
+    await bot.say("напомни через 20 минут выключить духовку")
+    await bot.say("напомни позвонить маме")
+    await bot.say("идея: продавать мёд по 30 лари")
+    await bot.say("идея")
+    await bot.say("открыть кофейню за 5000")
+    await bot.say("мои напоминания")
+    assert await db.last(USER.id, 5) == []
+    rows = await remind.tasks(db, USER.id)
+    assert [r["text"] for r in rows] == ["Выключить духовку", "Позвонить маме"] and rows[1]["at"] == ""
+    assert [m["text"] for m in await memo.memos(db, USER.id)] == ["Открыть кофейню за 5000", "Продавать мёд по 30 лари"]
+    assert "Выключить духовку" in await bot.say("/reminders") and "Открыть кофейню" in await bot.say("/ideas")
+    await bot.say("кофе 8")
+    assert len(await db.last(USER.id, 5)) == 1
+    await bot.say("напомни интернет 50 15 числа")              # a payment still goes to the bills
+    assert len(await db.list_bills(USER.id)) == 1
+
+
+async def test_reminder_is_sent_once_and_repeats_move_on(h):  # noqa: F811
+    now = datetime.now(timezone.utc)
+    _, db = h
+    once = await remind.add(db, USER.id, "Позвонить", now - timedelta(hours=3))
+    daily = await remind.add(db, USER.id, "Витамины", now - timedelta(days=3, minutes=1), "day")
+    later = await remind.add(db, USER.id, "Потом", now + timedelta(hours=1))
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat_id, text, reply_markup=None):
+            sent.append(text)
+    for _ in range(2):
+        await remind.ring(Bot(), db, bot_settings(), now)
+    assert sorted(sent) == ["⏰ Напоминаю:\nВитамины", "⏰ Напоминаю:\nПозвонить"]
+    assert (await remind.get(db, USER.id, once))["sent"] == 1 and (await remind.get(db, USER.id, later))["sent"] == 0
+    assert now < datetime.fromisoformat((await remind.get(db, USER.id, daily))["at"]) <= now + timedelta(days=1)
+
+
+async def test_new_things_over_the_api(client):  # noqa: F811
+    c, _ = client
+    made = await (await c.post("/api/path/memos", json={"kind": "idea", "text": "мысль"}, headers=H())).json()
+    assert (await c.patch("/api/path/memos", json={"id": made["id"], "done": True}, headers=H())).status == 200
+    assert (await (await c.get("/api/path/memos", headers=H())).json())["memos"][0]["done"] == 1
+    tomorrow = (date.today() + timedelta(days=2)).isoformat()
+    body = {"text": "позвонить", "day": tomorrow, "time": "10:00", "period": ""}
+    task = await (await c.post("/api/path/tasks", json=body, headers=H())).json()
+    rows = (await (await c.get("/api/path/tasks", headers=H())).json())["tasks"]
+    assert rows == [{"id": task["id"], "text": "позвонить", "period": "", "past": False, "day": tomorrow, "time": "10:00"}]
+    for bad in ({"day": "2020-01-01"}, {"time": "25:00"}, {"period": "hour"}, {"text": ""}):
+        assert (await c.post("/api/path/tasks", json={**body, **bad}, headers=H())).status == 400
+    assert (await c.delete(f"/api/path/tasks?id={task['id']}", headers=H())).status == 200
+    assert (await c.delete(f"/api/path/memos?id={made['id']}", headers=H())).status == 200
+    assert (await c.patch("/api/path/settings", json={"onthisday": False}, headers=H())).status == 200
+    assert (await (await c.get("/api/path", headers=H())).json())["onthisday"] is False

@@ -269,7 +269,10 @@
 
   /* ---------- diary ---------- */
   const FACES = ["😣", "😕", "😐", "🙂", "😌"];
-  let diary = null, draft = "", draftMood = 0, query = "", onDay = "", diaryBox = null;
+  let diary = null, draft = "", draftMood = 0, query = "", onDay = "", diaryBox = null, pastBox = null;
+  const SUBS = [["diary", "📔 Дневник"], ["ideas", "💡 Идеи"], ["remind", "⏰ Напомнить"]];
+  const REPEAT = [["", "Один раз"], ["day", "Каждый день"], ["week", "Каждую неделю"], ["month", "Каждый месяц"], ["year", "Каждый год"]];
+  let sub = "diary", memos = null, memoDraft = "", memoKind = "idea", tasks = null, subBox = null;
 
   async function loadDiary() {
     try {
@@ -347,6 +350,7 @@
   }
   function drawEntries() {
     if (!diaryBox || !diaryBox.isConnected || !diary) return;
+    pastBox.replaceChildren(); drawMemory(pastBox);
     const q = query.trim().toLowerCase();
     const dates = e => nice(e.day) + " " + e.day.slice(8) + "." + e.day.slice(5, 7) + "." + e.day.slice(0, 4);   // «14 декабря», «14.12»
     const list = diary.entries.filter(e => (!onDay || e.day === onDay) && (!q || e.text.toLowerCase().includes(q) || dates(e).includes(q)));
@@ -366,6 +370,139 @@
     }
     if (!list.length) diaryBox.append(el("div", "empty", q || onDay ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
   }
+  /* «в этот день»: old entries of these dates, above today's field */
+  function drawMemory(box) {
+    const found = (diary && diary.memory || []).map(m => [m.label, diary.entries.find(e => e.id === m.id)]).filter(x => x[1]);
+    if (!found.length) return;
+    box.append(el("div", "label", "🕰 В этот день"));
+    for (const [label, e] of found) {
+      const card = button("d-entry d-past", "", () => openEntry(e)), head = el("div", "d-head");
+      head.append(el("span", "", label[0].toUpperCase() + label.slice(1) + " · " + fullDay(e.day)), el("span", "", e.mood ? FACES[e.mood - 1] : ""));
+      card.append(head, el("div", "d-body", e.text));
+      box.append(card);
+    }
+  }
+
+  /* ---------- ideas and notes ---------- */
+  async function loadSub(url, keep, draw) {
+    try {
+      const fresh = await api(url), same = JSON.stringify(fresh) === JSON.stringify(keep());
+      if (!same) draw(fresh); else draw(null);
+    } catch (e) { if (!keep() && subBox) subBox.replaceChildren(el("div", "empty", "Не удалось загрузить.")); }
+  }
+  const loadMemos = () => loadSub("/api/path/memos", () => memos, fresh => { if (fresh) { memos = fresh; drawMemos(); } });
+  const loadTasks = () => loadSub("/api/path/tasks", () => tasks, fresh => { if (fresh) { tasks = fresh; drawTasks(); } });
+  async function subChange(method, path, body, again) {
+    try { await send(method, path, body); haptic("success"); await again(); return true; }
+    catch (e) { haptic("error"); toast("Не получилось, попробуйте ещё раз"); return false; }
+  }
+  function chips(list, current, pickOne) {
+    const box = el("div", "p-chips");
+    for (const [key, title] of list) box.append(button("p-chip" + (current === key ? " on" : ""), title, () => { haptic("tap"); pickOne(key); }));
+    return box;
+  }
+  function openMemo(m) {
+    openSheet(s => {
+      s.append(el("h3", "", m.kind === "idea" ? "💡 Идея" : "📝 Заметка"));
+      const text = area(m.text, ""); text.rows = 6;
+      let kind = m.kind;
+      const kinds = el("div");
+      const drawKinds = () => kinds.replaceChildren(chips([["idea", "💡 Идея"], ["note", "📝 Заметка"]], kind, k => { kind = k; drawKinds(); }));
+      drawKinds();
+      s.append(text, kinds, el("div", "hint", nice(m.day) + ", " + m.time),
+        button("btn", "Сохранить", async () => {
+          if (!text.value.trim()) return text.focus();
+          if (await subChange("PATCH", "/api/path/memos", {id: m.id, text: text.value, kind}, loadMemos)) closeSheet();
+        }),
+        button("btn ghost", "Удалить", function () {
+          if (this.dataset.sure !== "1") { this.dataset.sure = "1"; this.textContent = "Точно удалить? Нажмите ещё раз"; return; }
+          subChange("DELETE", "/api/path/memos?id=" + m.id, undefined, loadMemos).then(ok => ok && closeSheet());
+        }),
+        button("btn ghost", "Закрыть", closeSheet));
+    });
+  }
+  function drawMemos() {
+    if (!subBox || !subBox.isConnected || !memos || sub !== "ideas") return;
+    subBox.replaceChildren();
+    const list = memos.memos.filter(m => m.kind === memoKind);
+    for (const m of list) {
+      const row = el("div", "d-memo" + (m.done ? " done" : ""));
+      const tick = button("d-tick", m.done ? "✓" : "", () => subChange("PATCH", "/api/path/memos", {id: m.id, done: !m.done}, loadMemos));
+      tick.setAttribute("aria-label", "Готово");
+      const main = button("d-main", "", () => openMemo(m));
+      main.append(el("div", "d-body", m.text), el("div", "d-head", nice(m.day)));
+      row.append(tick, main); subBox.append(row);
+    }
+    if (!list.length) subBox.append(el("div", "empty", memoKind === "idea" ? "Идей пока нет. Запишите первую." : "Заметок пока нет."));
+  }
+  function renderMemos() {
+    const write = el("div", "d-new"), text = area(memoDraft, memoKind === "idea" ? "Какая идея?" : "Что записать?");
+    text.rows = 2; text.oninput = () => { memoDraft = text.value; };
+    write.append(text, button("btn", "Сохранить", async () => {
+      if (!text.value.trim()) return toast("Напишите хоть пару слов");
+      if (await subChange("POST", "/api/path/memos", {text: text.value, kind: memoKind}, loadMemos)) { memoDraft = ""; render(); }
+    }));
+    subBox = el("div");
+    root.append(chips([["idea", "💡 Идеи"], ["note", "📝 Заметки"]], memoKind, k => { memoKind = k; render(); }), write,
+      el("div", "hint d-say", "🎙 Голосом: «идея: …» или «заметка: …»."), subBox);
+    drawMemos(); loadMemos();
+  }
+
+  /* ---------- reminders ---------- */
+  const everyName = key => (REPEAT.find(r => r[0] === key) || REPEAT[0])[1].toLowerCase();
+  function openTask(t) {
+    openSheet(s => {
+      s.append(el("h3", "", t ? "Напоминание" : "Новое напоминание"));
+      const text = area(t ? t.text : "", "О чём напомнить?"); text.rows = 2;
+      const day = el("input", "d-find"), at = el("input", "d-find");
+      day.type = "date"; day.value = t && t.day && !t.past ? t.day : shiftIso(tasks.today, 1);
+      at.type = "time"; at.value = t && t.time ? t.time : "10:00";
+      let period = t ? t.period : "";
+      const repeat = el("div");
+      const drawRepeat = () => repeat.replaceChildren(chips(REPEAT, period, k => { period = k; drawRepeat(); }));
+      drawRepeat();
+      const when = el("div", "d-finder"); when.append(day, at);
+      s.append(text, when, repeat, button("btn", "Сохранить", async () => {
+        if (!text.value.trim()) return toast("Напишите, о чём напомнить");
+        if (!day.value || !at.value) return toast("Выберите день и время");
+        const body = {text: text.value, day: day.value, time: at.value, period};
+        if (t) body.id = t.id;
+        if (await subChange(t ? "PATCH" : "POST", "/api/path/tasks", body, loadTasks)) closeSheet();
+      }));
+      if (t) s.append(button("btn ghost", "Удалить", () => {
+        subChange("DELETE", "/api/path/tasks?id=" + t.id, undefined, loadTasks).then(ok => ok && closeSheet());
+      }));
+      s.append(button("btn ghost", "Закрыть", closeSheet));
+    });
+  }
+  function drawTasks() {
+    if (!subBox || !subBox.isConnected || !tasks || sub !== "remind") return;
+    subBox.replaceChildren();
+    const row = t => {
+      const card = button("d-entry" + (t.past ? " d-gone" : ""), "", () => openTask(t)), head = el("div", "d-head");
+      const day = !t.day ? "Время не выбрано" : (t.day === tasks.today ? "Сегодня" : t.day === shiftIso(tasks.today, 1) ? "Завтра" : nice(t.day)) + " в " + t.time;
+      head.append(el("span", "", day), el("span", "", t.period ? "🔁 " + everyName(t.period) : ""));
+      card.append(head, el("div", "d-body", t.text));
+      return card;
+    };
+    const waiting = tasks.tasks.filter(t => !t.past), past = tasks.tasks.filter(t => t.past);
+    for (const t of waiting) subBox.append(row(t));
+    if (!waiting.length) subBox.append(el("div", "empty", "Ничего не запланировано."));
+    if (past.length) { subBox.append(el("div", "label", "Уже напоминал")); for (const t of past) subBox.append(row(t)); }
+  }
+  function renderTasks() {
+    subBox = el("div");
+    root.append(button("btn", "＋ Новое напоминание", () => tasks && openTask(null)),
+      el("div", "hint d-say", "🎙 Голосом: «напомни завтра в 10 позвонить маме», «напоминай каждый день в 9 пить таблетки»."), subBox);
+    drawTasks(); loadTasks();
+  }
+
+  function renderNotes() {
+    const tabs = el("div", "seg m-tabs");
+    for (const [key, title] of SUBS) tabs.append(button(sub === key ? "on" : "", title, () => { if (sub !== key) { sub = key; haptic("tap"); window.scrollTo(0, 0); render(); } }));
+    root.append(tabs);
+    ({diary: renderDiary, ideas: renderMemos, remind: renderTasks})[sub]();
+  }
   function renderDiary() {
     const write = el("div", "d-new");
     const text = area(draft, "О чём думаете? Что получилось, за что благодарны…");
@@ -380,7 +517,8 @@
     pickDate.setAttribute("aria-label", "выбрать дату");
     finder.append(find, pickDate);
     diaryBox = el("div");
-    root.append(write, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), finder, diaryBox);
+    pastBox = el("div");
+    root.append(write, pastBox, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), finder, diaryBox);
     drawEntries();
     loadDiary();
   }
@@ -399,12 +537,21 @@
     }
     return card;
   }
+  function memorySetting() {
+    const card = el("div", "p-card p-set"), head = el("div", "p-sethead");
+    const toggle = button("p-toggle" + (data.onthisday ? " on" : ""), "", () => change("PATCH", "/api/path/settings", {onthisday: !data.onthisday}));
+    toggle.setAttribute("aria-label", "В этот день"); toggle.append(el("i"));
+    head.append(el("b", "", "🕰 В этот день"), toggle);
+    card.append(head, el("div", "p-sub", "Ваши записи из дневника за прошлый месяц, полгода и годы. Приходят после 10 утра."));
+    return card;
+  }
   function renderPrefs() {
     root.append(el("div", "label", "Сообщения в чат"),
       timeSetting("☀️ План на утро", "Список того, что запланировано на сегодня.", !!data.morning, data.morning || "08:00",
         (on, at) => change("PATCH", "/api/path/settings", {morning: on ? at : ""})),
       timeSetting("🌙 Вечерняя проверка", "Только если что-то ещё не отмечено.", data.remind, data.evening,
-        (on, at) => change("PATCH", "/api/path/settings", {remind: on, evening: at})));
+        (on, at) => change("PATCH", "/api/path/settings", {remind: on, evening: at})),
+      memorySetting());
     root.append(el("div", "label", "Напоминания по привычкам"));
     const list = el("div", "p-card");
     for (const h of data.habits) {
@@ -423,7 +570,7 @@
   function render() {
     const y = window.scrollY;
     root.replaceChildren();
-    ({today: renderToday, med: () => window.PathMeditation.render(root), diary: renderDiary, stats: () => { renderStats(); renderAwards(); }, prefs: renderPrefs})[tab]();
+    ({today: renderToday, med: () => window.PathMeditation.render(root), diary: renderNotes, stats: () => { renderStats(); renderAwards(); }, prefs: renderPrefs})[tab]();
     drawBar();
     window.scrollTo(0, y);
   }
@@ -651,7 +798,7 @@
   const again = () => {
     if (mode !== "path" || document.hidden || $("sheetBg").classList.contains("on")) return;
     load(true);
-    if (tab === "diary") loadDiary();
+    if (tab === "diary") ({diary: loadDiary, ideas: loadMemos, remind: loadTasks})[sub]();
   };
   document.addEventListener("visibilitychange", again);
   window.addEventListener("focus", again);
@@ -662,6 +809,8 @@
   drawSwitch();
   if (location.search.includes("go=meditate")) {   // «Минута тишины» under a bell
     tab = "med"; window.PathMeditation.quick(); show("path");
+  } else if (/go=(ideas|remind)/.test(location.search)) {
+    tab = "diary"; sub = location.search.includes("go=remind") ? "remind" : "ideas"; show("path");
   } else if (location.search.includes("go=diary")) {
     tab = "diary"; show("path");
   } else if (saved === "path") show("path");
