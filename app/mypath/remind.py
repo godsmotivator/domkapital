@@ -20,6 +20,7 @@ from . import store
 log = logging.getLogger(__name__)
 MAX_TEXT, MAX_TASKS = 500, 200
 KEEP_SENT = timedelta(days=7)       # a reminder that came and was not answered stays in the app this long
+KEEP_DONE = timedelta(days=90)      # ticked things
 PERIODS = {"": "", "day": "каждый день", "week": "каждую неделю", "month": "каждый месяц", "year": "каждый год"}
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
           "ноября", "декабря"]
@@ -34,6 +35,16 @@ CREATE TABLE IF NOT EXISTS path_tasks (
     period TEXT NOT NULL DEFAULT '',
     dom INTEGER NOT NULL DEFAULT 0,     -- day of the month a monthly one keeps to
     sent INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS path_done (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    task_id INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL,
+    day TEXT NOT NULL,                  -- the person's own day it was ticked
+    done_at TEXT NOT NULL,              -- UTC
+    at TEXT NOT NULL DEFAULT '',        -- what the reminder had, to bring it back
+    period TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -252,15 +263,66 @@ async def add(db, user_id: int, text: str, at: datetime | None, period: str = ""
     return cur.lastrowid
 
 
-async def change(db, user_id: int, task_id: int, text: str, at: datetime, period: str) -> bool:
+async def change(db, user_id: int, task_id: int, text: str, at: datetime | None, period: str) -> bool:
     cur = await store._write(db, "UPDATE path_tasks SET text=?, at=?, period=?, dom=?, sent=0 WHERE id=? AND user_id=?",
-                             (text[:MAX_TEXT], utc(at), period, at.day, task_id, user_id))
+                             (text[:MAX_TEXT], utc(at) if at else "", period, at.day if at else 0, task_id, user_id))
     return cur.rowcount > 0
 
 
 async def delete(db, user_id: int, task_id: int) -> bool:
     cur = await store._write(db, "DELETE FROM path_tasks WHERE id=? AND user_id=?", (task_id, user_id))
     return cur.rowcount > 0
+
+
+async def _log_done(db, row: dict, now: datetime, at: str) -> None:
+    await store._write(db, "INSERT INTO path_done(user_id, task_id, text, day, done_at, at, period) VALUES (?,?,?,?,?,?,?)",
+                       (row["user_id"], row["id"], row["text"], now.date().isoformat(), utc(now), at, row["period"]))
+
+
+async def done(db, user_id: int, task_id: int, now: datetime) -> bool:
+    """Ticked in the app. A repeating one can be ticked on its own day, before it has rung: that ring is skipped."""
+    row = await get(db, user_id, task_id)
+    if row is None:
+        return False
+    if row["period"]:
+        if not row["at"]:
+            return False
+        at = datetime.fromisoformat(row["at"]).astimezone(now.tzinfo)
+        if at.date() != now.date():
+            return False
+        await store._write(db, "UPDATE path_tasks SET at=? WHERE id=? AND user_id=?",
+                           (utc(following(at, row["period"], row["dom"])), task_id, user_id))
+    else:
+        await delete(db, user_id, task_id)
+    await _log_done(db, row, now, row["at"])
+    return True
+
+
+async def finished(db, user_id: int, limit: int = 100) -> list[dict]:
+    keys = ("id", "task_id", "text", "day", "done_at", "at", "period")
+    return [dict(zip(keys, r)) for r in await store._rows(
+        db, f"SELECT {', '.join(keys)} FROM path_done WHERE user_id=? ORDER BY done_at DESC, id DESC LIMIT ?",
+        (user_id, limit))]
+
+
+async def undone(db, user_id: int, done_id: int, now: datetime) -> bool:
+    """A tick taken back: the thing returns to where it was."""
+    rows = await store._rows(db, "SELECT task_id, text, at, period FROM path_done WHERE id=? AND user_id=?",
+                             (done_id, user_id))
+    if not rows:
+        return False
+    task_id, text, at, period = rows[0]
+    then = datetime.fromisoformat(at).astimezone(now.tzinfo) if at else None
+    if period:
+        if then and then > now:     # the skipped ring is wanted again; a passed one is not sent twice
+            await store._write(db, "UPDATE path_tasks SET at=? WHERE id=? AND user_id=?", (at, task_id, user_id))
+    else:
+        cur = await store._write(db, "INSERT INTO path_tasks(user_id, text, at, period, dom, sent) VALUES (?,?,?,?,?,?)",
+                                 (user_id, text, at, "", then.day if then else 0, int(bool(then and then <= now))))
+        if not cur.rowcount:
+            return False
+    await store._write(db, "DELETE FROM path_done WHERE id=? AND user_id=?", (done_id, user_id))
+    return True
 
 
 def _button(text: str, data: str) -> InlineKeyboardButton:
@@ -278,6 +340,7 @@ async def ring(bot, db, settings, now: datetime) -> None:
     """Send what is due. A late reminder is still sent: better late than never."""
     from ..access import Access   # here, not at the top: db imports this module
     await store._write(db, "DELETE FROM path_tasks WHERE sent=1 AND at<?", (utc(now - KEEP_SENT),))
+    await store._write(db, "DELETE FROM path_done WHERE done_at<?", (utc(now - KEEP_DONE),))
     due = await store._rows(db, f"SELECT {', '.join(_KEYS)} FROM path_tasks WHERE sent=0 AND at<>'' AND at<=? "
                                 "ORDER BY at LIMIT 100", (utc(now),))
     access = Access(db, settings.allowed_users)
@@ -387,6 +450,7 @@ def register(router: Router, chat: RemindChat) -> None:
             await delete(db, user_id, row["id"])
             await cb.message.edit_text(f"🗑 Напоминание убрано: {row['text']}")
         elif action == "ok":
+            await _log_done(db, row, now, "" if row["period"] else row["at"])
             if not row["period"]:
                 await delete(db, user_id, row["id"])
             await cb.message.edit_text(f"✅ Сделано: {row['text']}")

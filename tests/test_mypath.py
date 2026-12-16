@@ -596,3 +596,30 @@ async def test_own_copy_for_excel(h):  # noqa: F811
 async def test_export_button(client):  # noqa: F811
     c, _ = client
     assert (await c.post("/api/path/export", headers=H())).status == 503     # no bot in this setup
+
+
+async def test_quick_things_ticks_and_taking_a_tick_back(client):  # noqa: F811
+    c, _ = client
+
+    async def screen():
+        return await (await c.get("/api/path/tasks", headers=H())).json()
+
+    for when in ("hour", "evening", "morning", "none"):
+        assert (await c.post("/api/path/tasks", json={"text": when, "when": when}, headers=H())).status == 200
+    assert (await c.post("/api/path/tasks", json={"text": "x", "when": "never"}, headers=H())).status == 400
+    rows = (await screen())["tasks"]
+    assert len(rows) == 4 and [t["day"] for t in rows if t["text"] == "none"] == [""]
+
+    morning = next(t for t in rows if t["text"] == "morning")
+    assert (await c.post("/api/path/tasks/done", json={"id": morning["id"]}, headers=H())).status == 200
+    seen = await screen()
+    assert [d["text"] for d in seen["done"]] == ["morning"] and len(seen["tasks"]) == 3
+    assert (await c.post("/api/path/tasks/undo", json={"id": seen["done"][0]["id"]}, headers=H())).status == 200
+    seen = await screen()
+    back = next(t for t in seen["tasks"] if t["text"] == "morning")
+    assert seen["done"] == [] and (back["day"], back["time"]) == (morning["day"], "09:00")
+
+    # a repeating one that is not due today cannot be ticked
+    far = {"text": "daily", "day": (date.today() + timedelta(days=5)).isoformat(), "time": "10:00", "period": "week"}
+    made = await (await c.post("/api/path/tasks", json=far, headers=H())).json()
+    assert (await c.post("/api/path/tasks/done", json={"id": made["id"]}, headers=H())).status == 404

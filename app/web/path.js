@@ -356,27 +356,72 @@
       draw();
     });
   }
+  const MOOD_COLORS = ["#e5484d", "#f59e0b", "#94a3b8", "#30a46c", "#0ea5e9"];
+  const PROMPTS = ["Что сегодня порадовало?", "За что вы благодарны?", "Что получилось лучше, чем ждали?", "Что отняло силы, а что дало?",
+    "Какой момент дня хочется запомнить?", "Чему вы сегодня научились?", "Что вы сделали для себя?", "Кто сегодня был рядом?",
+    "Что беспокоит и какой первый шаг?", "Чем вы сегодня гордитесь?", "Что сделаете завтра по-другому?", "О чём давно хотелось сказать?"];
+  let turned = 0, onMood = 0, statBox = null;
+  function streakOf(days) {
+    let day = days.has(diary.today) ? diary.today : shiftIso(diary.today, -1), n = 0;
+    while (days.has(day)) { n++; day = shiftIso(day, -1); }
+    return n;
+  }
+  /* the streak and two weeks of moods above the field */
+  function drawStats() {
+    statBox.replaceChildren();
+    if (!diary.entries.length) return;
+    const byDay = new Map();   // entries come newest first, so the first one seen is the day's last
+    for (const e of diary.entries) { const d = byDay.get(e.day) || {mood: 0}; d.mood = d.mood || e.mood; byDay.set(e.day, d); }
+    const card = el("div", "p-card d-stats"), head = el("div", "d-counts");
+    const streak = streakOf(byDay), month = diary.entries.filter(e => e.day.slice(0, 7) === diary.today.slice(0, 7)).length;
+    for (const [value, title] of [["🔥 " + streak, word(streak, "день подряд", "дня подряд", "дней подряд")], [String(month), "за этот месяц"], [String(diary.entries.length), "всего"]]) {
+      const c = el("div"); c.append(el("b", "", value), el("span", "", title)); head.append(c);
+    }
+    const strip = el("div", "d-strip");
+    for (let i = 13; i >= 0; i--) {
+      const day = shiftIso(diary.today, -i), found = byDay.get(day);
+      const b = button("d-dot" + (found ? " has" : "") + (day === onDay ? " on" : ""), "", () => { onDay = onDay === day ? "" : day; haptic("tap"); drawEntries(); });
+      b.disabled = !found; b.setAttribute("aria-label", nice(day));
+      const face = el("i", "", found && found.mood ? FACES[found.mood - 1] : "");
+      if (found) face.style.background = found.mood ? "color-mix(in srgb, " + MOOD_COLORS[found.mood - 1] + " 28%, transparent)" : "var(--accent)";
+      b.append(face, el("span", "", String(Number(day.slice(8)))));
+      strip.append(b);
+    }
+    card.append(head, strip);
+    statBox.append(card);
+  }
+  function entryCard(e, first) {
+    const row = el("div", "d-line"), date = el("div", "d-date");
+    if (first) date.append(el("b", "", String(Number(e.day.slice(8)))), el("span", "", WEEK[weekday(e.day)]));
+    const card = button("d-entry", "", () => openEntry(e));
+    const head = el("div", "d-head"); head.append(el("span", "", (e.day === diary.today ? "Сегодня, " : "") + e.time), el("span", "d-face", e.mood ? FACES[e.mood - 1] : ""));
+    card.append(head, el("div", "d-body", e.text));
+    if (e.mood) card.style.boxShadow = "inset 4px 0 0 " + MOOD_COLORS[e.mood - 1];
+    row.append(date, card);
+    return row;
+  }
   function drawEntries() {
     if (!diaryBox || !diaryBox.isConnected || !diary) return;
+    drawStats();
     pastBox.replaceChildren(); drawMemory(pastBox);
     const q = query.trim().toLowerCase();
     const dates = e => nice(e.day) + " " + e.day.slice(8) + "." + e.day.slice(5, 7) + "." + e.day.slice(0, 4);   // «14 декабря», «14.12»
-    const list = diary.entries.filter(e => (!onDay || e.day === onDay) && (!q || e.text.toLowerCase().includes(q) || dates(e).includes(q)));
+    const list = diary.entries.filter(e => (!onDay || e.day === onDay) && (!onMood || e.mood === onMood) && (!q || e.text.toLowerCase().includes(q) || dates(e).includes(q)));
     diaryBox.replaceChildren();
     if (onDay) diaryBox.append(button("p-chip on d-chosen", "📅 " + fullDay(onDay) + "  ✕", () => { onDay = ""; drawEntries(); }));
-    let day = "";
+    let day = "", month = "";
     for (const e of list) {
-      if (e.day !== day) {
-        day = e.day;
-        const title = day === diary.today ? "Сегодня" : day === shiftIso(diary.today, -1) ? "Вчера" : nice(day) + (day.slice(0, 4) === diary.today.slice(0, 4) ? "" : " " + day.slice(0, 4));
-        diaryBox.append(el("div", "label", title));
+      if (e.day.slice(0, 7) !== month) {
+        month = e.day.slice(0, 7);
+        diaryBox.append(el("div", "label", MONTH_NAMES[Number(month.slice(5)) - 1] + (month.slice(0, 4) === diary.today.slice(0, 4) ? "" : " " + month.slice(0, 4))));
       }
-      const card = button("d-entry", "", () => openEntry(e));
-      const head = el("div", "d-head"); head.append(el("span", "", e.time), el("span", "", e.mood ? FACES[e.mood - 1] : ""));
-      card.append(head, el("div", "d-body", e.text));
-      diaryBox.append(card);
+      diaryBox.append(entryCard(e, e.day !== day));
+      day = e.day;
     }
-    if (!list.length) diaryBox.append(el("div", "empty", q || onDay ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
+    if (!list.length) diaryBox.append(el("div", "empty", q || onDay || onMood ? "Ничего не нашлось." : "Записей пока нет. Начните с одной строчки."));
+    else if (!q && !onDay && !onMood && diary.entries.length >= 5) diaryBox.append(button("more", "🎲 Открыть случайную запись", () => {
+      haptic("tap"); openEntry(diary.entries[Math.floor(Math.random() * diary.entries.length)]);
+    }));
   }
   /* «в этот день»: old entries of these dates, above today's field */
   function drawMemory(box) {
@@ -456,58 +501,120 @@
     drawMemos(); loadMemos();
   }
 
-  /* ---------- reminders ---------- */
-  const everyName = key => (REPEAT.find(r => r[0] === key) || REPEAT[0])[1].toLowerCase();
+  /* ---------- things to do and reminders ---------- */
+  let taskDraft = "", taskHero = null, showOlder = false;
+  const dayName = day => day === tasks.today ? "Сегодня" : day === shiftIso(tasks.today, 1) ? "Завтра"
+    : day === shiftIso(tasks.today, -1) ? "Вчера" : nice(day);
   function openTask(t) {
     openSheet(s => {
-      s.append(el("h3", "", t ? "Напоминание" : "Новое напоминание"));
-      const text = area(t ? t.text : "", "О чём напомнить?"); text.rows = 2;
+      s.append(el("h3", "", t ? "Дело" : "Новое дело"));
+      const text = area(t ? t.text : taskDraft, "Что нужно сделать?"); text.rows = 2;
       const day = el("input", "d-find"), at = el("input", "d-find");
       day.type = "date"; day.value = t && t.day && !t.past ? t.day : shiftIso(tasks.today, 1);
       at.type = "time"; at.value = t && t.time ? t.time : "10:00";
-      let period = t ? t.period : "";
-      const repeat = el("div");
-      const drawRepeat = () => repeat.replaceChildren(chips(REPEAT, period, k => { period = k; drawRepeat(); }));
-      drawRepeat();
-      const when = el("div", "d-finder"); when.append(day, at);
-      s.append(text, when, repeat, button("btn", "Сохранить", async () => {
-        if (!text.value.trim()) return toast("Напишите, о чём напомнить");
-        if (!day.value || !at.value) return toast("Выберите день и время");
-        const body = {text: text.value, day: day.value, time: at.value, period};
+      let period = t ? t.period : "", timed = !t || !!t.day;
+      const kinds = el("div"), repeat = el("div"), when = el("div", "d-finder"); when.append(day, at);
+      const draw = () => {
+        kinds.replaceChildren(chips([["time", "⏰ Напомнить"], ["none", "📌 Без напоминания"]], timed ? "time" : "none", k => { timed = k === "time"; draw(); }));
+        repeat.replaceChildren(chips(REPEAT, period, k => { period = k; draw(); }));
+        when.hidden = repeat.hidden = !timed;
+      };
+      draw();
+      s.append(text, kinds, when, repeat, button("btn", "Сохранить", async () => {
+        if (!text.value.trim()) return toast("Напишите, что сделать");
+        if (timed && (!day.value || !at.value)) return toast("Выберите день и время");
+        const body = timed ? {text: text.value, day: day.value, time: at.value, period} : {text: text.value, day: "", time: "", period: ""};
         if (t) body.id = t.id;
-        if (await subChange(t ? "PATCH" : "POST", "/api/path/tasks", body, loadTasks)) closeSheet();
+        if (await subChange(t ? "PATCH" : "POST", "/api/path/tasks", body, loadTasks)) { if (!t) taskDraft = ""; closeSheet(); render(); }
       }));
-      if (t) s.append(button("btn ghost", "Удалить", () => {
+      if (t) s.append(button("btn ghost", "Удалить", function () {
+        if (this.dataset.sure !== "1") { this.dataset.sure = "1"; this.textContent = "Точно удалить? Нажмите ещё раз"; return; }
         subChange("DELETE", "/api/path/tasks?id=" + t.id, undefined, loadTasks).then(ok => ok && closeSheet());
       }));
       s.append(button("btn ghost", "Закрыть", closeSheet));
     });
   }
+  function taskRow(t) {
+    const canTick = !t.period || t.day === tasks.today;
+    const row = el("div", "t-row" + (t.past ? " late" : ""));
+    const tick = button("t-tick" + (canTick ? "" : " later"), canTick ? "" : "🔁", async () => {
+      if (!canTick) return toast("Отметить можно в тот день, когда придёт напоминание");
+      tick.classList.add("on"); tick.textContent = "✓";
+      if (await subChange("POST", "/api/path/tasks/done", {id: t.id}, loadTasks)) toast("Сделано 🎉");
+    });
+    tick.setAttribute("aria-label", "Сделано");
+    const main = button("d-main", "", () => openTask(t)), meta = el("div", "t-meta");
+    if (t.day) meta.append(el("span", "t-time", (t.day === tasks.today ? "" : dayName(t.day) + ", ") + t.time));
+    else meta.append(el("span", "", "без напоминания"));
+    if (t.period) meta.append(el("span", "", "🔁 " + everyName(t.period)));
+    main.append(el("div", "d-body", t.text), meta);
+    row.append(tick, main);
+    return row;
+  }
+  function doneRow(d) {
+    const row = el("div", "t-row done");
+    const tick = button("t-tick on", "✓", () => subChange("POST", "/api/path/tasks/undo", {id: d.id}, loadTasks));
+    tick.setAttribute("aria-label", "Вернуть");
+    const main = el("div", "d-main"), meta = el("div", "t-meta");
+    meta.append(el("span", "", dayName(d.day) + (d.day === tasks.today ? " в " + d.time : "")));
+    main.append(el("div", "d-body", d.text), meta);
+    row.append(tick, main);
+    return row;
+  }
   function drawTasks() {
     if (!subBox || !subBox.isConnected || !tasks || tab !== "tasks") return;
+    const waiting = tasks.tasks.filter(t => !t.past), late = tasks.tasks.filter(t => t.past);
+    const doneNow = tasks.done.filter(d => d.day === tasks.today), older = tasks.done.filter(d => d.day !== tasks.today);
+    const today = waiting.filter(t => t.day === tasks.today), left = today.length + late.length, all = left + doneNow.length;
+    const text = el("div", "p-herotext"), next = today[0];
+    text.append(el("div", "p-herosub", "Сегодня, " + nice(tasks.today)),
+      el("div", "p-big", left ? left + " " + word(left, "дело", "дела", "дел") : doneNow.length ? "Всё сделано 🎉" : "Свободный день 🌿"),
+      el("div", "p-herosub", next ? "Дальше в " + next.time + ": " + (next.text.length > 40 ? next.text.slice(0, 40) + "…" : next.text)
+        : late.length ? "Напомнил, но ещё не отмечено" : "Запишите, что не забыть"));
+    taskHero.replaceChildren(text);
+    if (all) taskHero.append(ring(doneNow.length / all, doneNow.length + "/" + all, 80, true));
+
     subBox.replaceChildren();
-    const row = t => {
-      const card = button("d-entry" + (t.past ? " d-gone" : ""), "", () => openTask(t)), head = el("div", "d-head");
-      const day = !t.day ? "Время не выбрано" : (t.day === tasks.today ? "Сегодня" : t.day === shiftIso(tasks.today, 1) ? "Завтра" : nice(t.day)) + " в " + t.time;
-      head.append(el("span", "", day), el("span", "", t.period ? "🔁 " + everyName(t.period) : ""));
-      card.append(head, el("div", "d-body", t.text));
-      return card;
-    };
-    const waiting = tasks.tasks.filter(t => !t.past), past = tasks.tasks.filter(t => t.past);
-    const tomorrow = shiftIso(tasks.today, 1);
-    const groups = [["Сегодня", waiting.filter(t => t.day === tasks.today)], ["Завтра", waiting.filter(t => t.day === tomorrow)],
-      ["Позже", waiting.filter(t => t.day > tomorrow)], ["Без времени", waiting.filter(t => !t.day)], ["Уже напоминал", past]];
-    for (const [title, list] of groups) {
-      if (!list.length) continue;
+    const group = (title, rows, make) => {
+      if (!rows.length) return;
       subBox.append(el("div", "label", title));
-      for (const t of list) subBox.append(row(t));
+      for (const x of rows) subBox.append(make(x));
+    };
+    const tomorrow = shiftIso(tasks.today, 1);
+    group("🔔 Ждут вас", late, taskRow);
+    group("Сегодня", today, taskRow);
+    group("Завтра", waiting.filter(t => t.day === tomorrow), taskRow);
+    group("Позже", waiting.filter(t => t.day > tomorrow), taskRow);
+    group("📌 Когда-нибудь", waiting.filter(t => !t.day), taskRow);
+    if (!waiting.length && !late.length) subBox.append(el("div", "empty", "Впереди пусто. Добавьте дело сверху или скажите боту «напомни…»."));
+    group("✅ Сделано сегодня · " + doneNow.length, doneNow, doneRow);
+    if (older.length) {
+      subBox.append(button("more", showOlder ? "Скрыть сделанное раньше" : "Сделано раньше · " + older.length, () => { showOlder = !showOlder; drawTasks(); }));
+      if (showOlder) for (const d of older) subBox.append(doneRow(d));
     }
-    if (!waiting.length) subBox.prepend(el("div", "empty", "Ничего не запланировано."));
   }
   function renderTasks() {
+    taskHero = el("div", "p-hero row");
+    const add = el("div", "d-new"), text = el("input", "d-text"), quick = el("div", "p-chips t-quick");
+    text.value = taskDraft; text.placeholder = "Что не забыть?"; text.maxLength = 500; text.oninput = () => { taskDraft = text.value; };
+    let busy = false;
+    const save = async when => {
+      if (!text.value.trim()) { toast("Сначала напишите, что сделать"); return text.focus(); }
+      if (busy) return;
+      busy = true;
+      if (await subChange("POST", "/api/path/tasks", {text: text.value, when}, loadTasks)) {
+        text.value = taskDraft = "";
+        toast(when === "none" ? "Записано 📌" : "Напомню ⏰");
+      }
+      busy = false;
+    };
+    const evening = tasks && tasks.now >= "19:00" ? "Завтра вечером" : "Вечером в 19";
+    for (const [key, title] of [["hour", "Через час"], ["evening", evening], ["morning", "Завтра в 9"], ["none", "📌 Без времени"]])
+      quick.append(button("p-chip", title, () => { haptic("tap"); save(key); }));
+    quick.append(button("p-chip", "📅 Выбрать", () => { haptic("tap"); if (tasks) openTask(null); }));
+    add.append(text, quick);
     subBox = el("div");
-    root.append(button("btn p-add", "＋ Новое напоминание", () => tasks && openTask(null)),
-      el("div", "hint d-say", "🎙 Голосом: «напомни завтра в 10 позвонить маме», «напоминай каждый день в 9 пить таблетки»."), subBox);
+    root.append(taskHero, add, el("div", "hint d-say", "🎙 Голосом: «напомни завтра в 10 позвонить маме», «напоминай каждый день в 9 пить таблетки»."), subBox);
     drawTasks(); loadTasks();
   }
 
@@ -518,21 +625,40 @@
     ({diary: renderDiary, ideas: renderMemos})[sub]();
   }
   function renderDiary() {
-    const write = el("div", "d-new");
-    const text = area(draft, "О чём думаете? Что получилось, за что благодарны…");
-    text.oninput = () => draft = text.value;
-    write.append(text, moodRow(() => draftMood, m => draftMood = m), button("btn", "Сохранить запись", async () => {
+    const today = data.today, start = Math.floor(Date.parse(today) / 86400000);
+    const write = el("div", "d-new"), ask = el("div", "d-ask"), question = el("b");
+    const showQuestion = () => { question.textContent = PROMPTS[(start + turned) % PROMPTS.length]; };
+    showQuestion();
+    const other = button("d-turn", "↻", () => { turned++; haptic("tap"); showQuestion(); });
+    other.setAttribute("aria-label", "Другой вопрос");
+    ask.append(question, other);
+    const text = area(draft, "Пишите свободно, хоть одну строчку…");
+    const grow = () => { text.style.height = "auto"; text.style.height = Math.min(320, Math.max(96, text.scrollHeight + 2)) + "px"; };
+    text.oninput = () => { draft = text.value; grow(); };
+    write.append(ask, text, el("div", "d-how", "Как вы сегодня?"), moodRow(() => draftMood, m => draftMood = m), button("btn", "Сохранить запись", async () => {
       if (!text.value.trim()) return text.focus();
-      if (await diaryChange("POST", "/api/path/journal", {text: text.value, mood: draftMood})) { draft = ""; draftMood = 0; render(); toast("Записано 📔"); }
+      if (await diaryChange("POST", "/api/path/journal", {text: text.value, mood: draftMood})) { draft = ""; draftMood = 0; turned++; render(); toast("Записано 📔"); }
     }));
     const find = input("search", query, {placeholder: "🔎 Слово или дата"});
     find.className = "d-find"; find.oninput = () => { query = find.value; drawEntries(); };
     const pickDate = button("d-datebtn", "📅", openCalendar), finder = el("div", "d-finder");
     pickDate.setAttribute("aria-label", "выбрать дату");
     finder.append(find, pickDate);
+    const moods = el("div", "d-filter");
+    FACES.forEach((face, i) => {
+      const b = button(onMood === i + 1 ? "on" : "", face, () => {
+        onMood = onMood === i + 1 ? 0 : i + 1; haptic("tap");
+        moods.querySelectorAll("button").forEach((x, n) => x.classList.toggle("on", onMood === n + 1));
+        drawEntries();
+      });
+      b.setAttribute("aria-label", "Показать записи с этим настроением");
+      moods.append(b);
+    });
+    statBox = el("div");
     diaryBox = el("div");
     pastBox = el("div");
-    root.append(write, pastBox, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), finder, diaryBox);
+    root.append(statBox, write, el("div", "hint d-say", "🎙 Голосом: скажите боту «дневник» и говорите, или начните со слов «запиши в дневник…»."), pastBox, finder, moods, diaryBox);
+    if (draft) requestAnimationFrame(grow);
     drawEntries();
     loadDiary();
   }

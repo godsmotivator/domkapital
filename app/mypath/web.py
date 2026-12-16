@@ -378,11 +378,13 @@ def register(routes: web.RouteTableDef, db, settings, rates, bot=None) -> None:
         return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
 
     # --- reminders about things to do -----------------------------------------
-    def _task(body: dict, tz) -> tuple[str, datetime, str]:
+    def _task(body: dict, tz) -> tuple[str, datetime | None, str]:
         text = _text(body.get("text"), remind.MAX_TEXT)
         period = str(body.get("period") or "")
         if not text or period not in remind.PERIODS:
             raise ValueError("bad reminder")
+        if body.get("day") == "" and not period:      # something to do, with no time
+            return text, None, ""
         at = datetime.combine(date.fromisoformat(str(body.get("day"))),
                               time.fromisoformat(_clock(body.get("time"))), tz)
         now = datetime.now(timezone.utc)
@@ -403,13 +405,30 @@ def register(routes: web.RouteTableDef, db, settings, rates, bot=None) -> None:
             at = datetime.fromisoformat(t["at"]).astimezone(tz) if t["at"] else None
             out.append({"id": t["id"], "text": t["text"], "period": t["period"], "past": bool(t["sent"]),
                         "day": at.date().isoformat() if at else "", "time": f"{at:%H:%M}" if at else ""})
-        return web.json_response({"today": today.isoformat(), "tasks": out})
+        ticked = [{"id": d["id"], "text": d["text"], "day": d["day"], "period": d["period"],
+                   "time": f"{datetime.fromisoformat(d['done_at']).astimezone(tz):%H:%M}"}
+                  for d in await remind.finished(db, request["me"])]
+        return web.json_response({"today": today.isoformat(), "now": f"{datetime.now(tz):%H:%M}",
+                                  "tasks": out, "done": ticked})
 
     @routes.post("/api/path/tasks")
     async def tasks_add(request: web.Request):
         body = await body_of(request)
         _, tz = await today_of(request["uid"])
-        tid = await remind.add(db, request["me"], *_task(body, tz))
+        quick = body.get("when")
+        if quick is None:
+            fields = _task(body, tz)
+        else:                   # a quick button: the server knows the person's clock
+            text = _text(body.get("text"), remind.MAX_TEXT)
+            if not text or quick not in ("hour", "evening", "morning", "none"):
+                raise ValueError("bad reminder")
+            now = datetime.now(tz).replace(second=0, microsecond=0)
+            evening = now.replace(hour=19, minute=0)
+            at = {"hour": now + timedelta(hours=1), "none": None,
+                  "evening": evening if evening > now else evening + timedelta(days=1),
+                  "morning": now.replace(hour=9, minute=0) + timedelta(days=1)}[quick]
+            fields = (text, at, "")
+        tid = await remind.add(db, request["me"], *fields)
         return web.json_response({"id": tid}) if tid else _bad("not_added")
 
     @routes.patch("/api/path/tasks")
@@ -422,6 +441,20 @@ def register(routes: web.RouteTableDef, db, settings, rates, bot=None) -> None:
     @routes.delete("/api/path/tasks")
     async def tasks_delete(request: web.Request):
         ok = await remind.delete(db, request["me"], _id(request.query.get("id")))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.post("/api/path/tasks/done")
+    async def tasks_done(request: web.Request):
+        body = await body_of(request)
+        _, tz = await today_of(request["uid"])
+        ok = await remind.done(db, request["me"], _id(body.get("id")), datetime.now(tz))
+        return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
+
+    @routes.post("/api/path/tasks/undo")
+    async def tasks_undo(request: web.Request):
+        body = await body_of(request)
+        _, tz = await today_of(request["uid"])
+        ok = await remind.undone(db, request["me"], _id(body.get("id")), datetime.now(tz))
         return web.json_response({"ok": True}) if ok else _bad("not_found", 404)
 
     # --- the person's own copy ------------------------------------------------

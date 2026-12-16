@@ -704,3 +704,40 @@ body.p-on { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
 .sheet .p-chips { margin: 10px 0; }
 .sheet .d-finder { margin-top: 10px; }
 .set input[type=time] { flex: none; border: 0; border-radius: 12px; padding: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
+
+/* the diary: numbers, two weeks of moods, a line of days */
+.d-stats { margin: 10px 0 0; }
+.d-counts { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; }
+.d-counts b { display: block; font-size: 22px; }
+.d-counts span { color: var(--hint); font-size: 12px; }
+.d-strip { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 2px; margin-top: 12px; }
+.d-dot { border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--hint); font-size: 10px; }
+.d-dot i { width: 100%; max-width: 26px; aspect-ratio: 1; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 13px; background: rgba(128,128,128,.14); }
+.d-dot.on span { color: var(--accent); font-weight: 800; }
+.d-ask { display: flex; align-items: center; gap: 8px; margin: 0 4px 10px; }
+.d-ask b { flex: 1; font-size: 16px; line-height: 1.35; }
+.d-turn { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--bg); color: var(--accent); font-size: 18px; }
+.d-new textarea.d-text { min-height: 96px; resize: none; }
+.d-how { margin: 12px 4px 0; color: var(--hint); font-size: 13px; text-align: center; }
+.d-filter { display: flex; justify-content: center; gap: 10px; margin-bottom: 4px; }
+.d-filter button { width: 38px; height: 38px; border-radius: 50%; border: 2px solid transparent; background: rgba(128,128,128,.11); font-size: 19px; padding: 0; opacity: .7; }
+.d-filter button.on { border-color: var(--accent); opacity: 1; }
+.d-line { display: flex; gap: 8px; }
+.d-line .d-entry { flex: 1; min-width: 0; }
+.d-date { flex: none; width: 34px; padding-top: 8px; text-align: center; }
+.d-date b { display: block; font-size: 20px; line-height: 1.1; }
+.d-date span { color: var(--hint); font-size: 11px; }
+.d-face { font-size: 16px; }
+
+/* things to do */
+.d-new input.d-text { resize: none; }
+.t-quick { margin-top: 10px; }
+.t-quick .p-chip { background: var(--bg); font-size: 13.5px; }
+.t-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 12px 14px; border-radius: 18px; background: rgba(128,128,128,.11); }
+.t-row.late { background: rgba(245,158,11,.14); }
+.t-tick { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 2.5px solid var(--accent); background: none; padding: 0; color: #fff; font-size: 18px; line-height: 1; }
+.t-tick.on { background: var(--accent); }
+.t-tick.later { border-style: dashed; border-color: rgba(128,128,128,.5); font-size: 13px; }
+.t-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 3px; color: var(--hint); font-size: 12.5px; }
+.t-time { color: var(--accent); font-weight: 700; }
+.t-row.done .d-body { text-decoration: line-through; opacity: .55; }

@@ -29,6 +29,8 @@ async def csv_of(db, user_id: int, tz: tzinfo) -> bytes:
         at = local(t["at"]) if t["at"] else None
         row("напоминание", at.date().isoformat() if at else "", f"{at:%H:%M}" if at else "", t["text"],
             remind.PERIODS[t["period"]])
+    for d in reversed(await remind.finished(db, user_id, 100_000)):
+        row("сделанное дело", d["day"], f"{local(d['done_at']):%H:%M}", d["text"])
     for day, name, value in await store._rows(
             db, "SELECT l.day, h.name, l.value FROM path_log l JOIN path_habits h ON h.id=l.habit_id "
                 "WHERE l.user_id=? AND l.value>0 ORDER BY l.day, h.name", (user_id,)):
