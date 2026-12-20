@@ -151,7 +151,12 @@
       change("POST", "/api/path/mark", {id: h.id, day, value: next});
     });
     check.setAttribute("aria-label", "отметить: " + h.name);
-    row.append(main, check);
+    const q = quickOf(h)[0];
+    if (h.kind === "count" && h.slug !== "water" && !done && !off && !h.auto) {   // a part of the day's amount, without opening the panel
+      const more = button("p-plus", "+" + short(q), () => change("POST", "/api/path/mark", {id: h.id, day, value: Math.round((value + q) * 100) / 100}));
+      more.setAttribute("aria-label", "добавить " + q + " " + h.unit + ": " + h.name);
+      row.append(main, more, check);
+    } else row.append(main, check);
     return row;
   }
 
@@ -802,110 +807,183 @@
   }
 
   /* ---------- one habit ---------- */
+  /* what one press of «+» adds, by what the habit counts in */
+  const QUICK = {"шагов": [1000, 2000, 5000], "стак.": [1], "мин": [5, 10, 15], "стр.": [5, 10, 20], "ч": [0.5, 1]};
+  const quickOf = h => QUICK[h.unit] || [...new Set([Math.max(1, Math.round(h.target / 4)), Math.max(1, Math.round(h.target / 2))])];
+  const short = n => n >= 10000 ? Math.round(n / 1000) + "к" : n >= 1000 ? String(Math.round(n / 100) / 10).replace(".", ",") + "к" : plain(Math.round(n * 10) / 10);
+  const kindText = h => h.kind === "count" ? "Цель: " + plain(h.target) + " " + h.unit + " в день"
+    : h.kind === "week" ? "Цель: " + plain(h.target) + " " + word(h.target, "раз", "раза", "раз") + " в неделю" : "Один раз в день";
+  const AUTO_TEXT = {expenses: "Отмечается само, когда вы записываете траты.", save: "Отмечается само, когда вы откладываете в копилку."};
+  const daysText = d => d === "1111111" ? "каждый день" : WEEK.filter((_, i) => d[i] === "1").join(", ");
+
   function openHabit(id) {
     openSheet(sh => {
+      let day = data.today;
+      const open = new Set(), box = el("div", "p-habit");
       const patch = async (h, body) => { if (await change("PATCH", "/api/path/habit", {id: h.id, ...body})) draw(); };
+      const put = async (h, value) => { if (await change("POST", "/api/path/mark", {id: h.id, day, value})) draw(); };
+      /* a closed section shows one line; pressing it opens the settings */
+      const fold = (key, title, summary, body) => {
+        const wrap = el("div", "p-fold" + (open.has(key) ? " on" : ""));
+        const head = button("p-foldhead", "", () => { open.has(key) ? open.delete(key) : open.add(key); draw(); });
+        head.append(el("span", "", title), el("span", "muted", summary + (open.has(key) ? "  ▴" : "  ▾")));
+        wrap.append(head);
+        if (open.has(key)) { const inner = el("div", "p-foldbody"); inner.append(...body()); wrap.append(inner); }
+        return wrap;
+      };
+      /* the part you use every day: today's amount, right at the top */
+      const today = h => {
+        const card = el("div", "p-today"), value = valueOn(h, day), off = offOn(h, day), done = doneOn(h, day);
+        const when = el("div", "p-todayhead");
+        when.append(el("b", "", day === data.today ? "Сегодня" : nice(day)));
+        if (day !== data.today) when.append(button("p-chip", "К сегодня", () => { day = data.today; draw(); }));
+        card.append(when);
+        if (h.auto) {
+          card.append(el("div", "p-autoinfo", (done ? "✅ " : "⏳ ") + (AUTO_TEXT[h.slug] || "Отмечается само по вашим записям.")));
+        } else if (h.kind === "count") {
+          const top = el("div", "p-todaytop"), text = el("div", "p-todaytext");
+          text.append(el("div", "p-big2", plain(value)), el("div", "p-sub", "из " + plain(h.target) + " " + h.unit +
+            (value > h.target ? " · перевыполнили 🎉" : done ? " · цель выполнена 🎉" : " · осталось " + plain(Math.round((h.target - value) * 10) / 10))));
+          top.append(ring(value / h.target, Math.round(value / h.target * 100) + "%", 84), text);
+          card.append(top);
+          const quick = el("div", "p-chips p-quick");
+          for (const q of quickOf(h)) quick.append(button("p-chip on", "+" + plain(q), () => put(h, Math.round((value + q) * 100) / 100)));
+          if (value > 0) quick.append(button("p-chip", "↩︎ Сбросить", () => put(h, 0)));
+          card.append(quick);
+          const exact = input("number", "", {min: 0, step: "any", inputmode: "decimal", placeholder: "Или точно, " + h.unit});
+          const row = el("div", "p-addtime");
+          row.append(exact, button("p-chip", "Записать", () => {
+            if (exact.value === "" || !(Number(exact.value) >= 0)) return exact.focus();
+            put(h, Number(exact.value));
+          }));
+          card.append(row);
+          if (h.unit === "мин" && day === data.today) card.append(button("btn", h.slug === "calm" ? "🧘 Начать дыхание" : "⏱ Запустить таймер", () => openTimer(h.id)));
+        } else if (h.kind === "week") {
+          const monday = shiftIso(data.today, -weekday(data.today)), dots = el("div", "p-days p-wk");
+          for (let i = 0; i < 7; i++) {
+            const iso = shiftIso(monday, i), on = doneOn(h, iso);
+            const b = button(on ? "on" : "", "", async () => {
+              if (await change("POST", "/api/path/mark", {id: h.id, day: iso, value: on ? 0 : 1})) draw();
+            });
+            b.append(el("span", "", WEEK[i]), el("b", "", String(Number(iso.slice(8)))));
+            b.disabled = iso > data.today; dots.append(b);
+          }
+          card.append(el("div", "p-sub", "На этой неделе: " + h.week + " из " + plain(h.target) + (h.week >= h.target ? " 🎉" : "")), dots,
+            el("div", "hint", "Нажмите на день, в который была тренировка."));
+        } else {
+          card.append(button("btn p-bigbtn" + (done ? " is-done" : ""), done ? "✓ Сделано · отменить" : "Отметить сделанным", () => put(h, done ? 0 : 1)));
+        }
+        if (day === data.today || off) card.append(button("btn ghost", off ? "↩️ Вернуть в план" : "🌿 Выходной (цепочка сохранится)", async () => {
+          if (await change("POST", "/api/path/skip", {id: h.id, day, on: !off})) draw();
+        }));
+        return card;
+      };
       const draw = () => {
         const h = data.habits.find(x => x.id === id);
         if (!h) return closeSheet();
         const top = sh.scrollTop;
-        sh.replaceChildren(el("div", "grab"));
-        const head = el("div", "p-habithead"); head.style.setProperty("--c", h.color);
-        head.append(el("span", "p-icon big", h.icon), el("h3", "", h.name));
-        sh.append(head, tiles([[h.streak, "сейчас подряд"], [h.best, "рекорд"], [h.rate === null ? "—" : h.rate + "%", "за 30 дней"], [h.total, "всего"]]));
+        box.style.setProperty("--c", h.color);
+        const head = el("div", "p-habithead"), title = el("div");
+        title.append(el("h3", "", h.name), el("div", "p-sub", kindText(h) + (h.every || h.times.length ? " · " + (nextReminder(h) || "⏰") : "")));
+        head.append(el("span", "p-icon big", h.icon), title);
+        box.replaceChildren(head, today(h), tiles([[h.streak, "подряд"], [h.best, "рекорд"], [h.rate === null ? "—" : h.rate + "%", "за 30 дней"], [h.total, "всего"]]));
 
-        if (h.kind === "count" && h.unit === "мин")
-          sh.append(button("btn", h.slug === "calm" ? "🧘 Начать дыхание" : "⏱ Запустить таймер", () => openTimer(h.id)));
-        const off = offOn(h, data.today);
-        sh.append(button("btn ghost", off ? "↩️ Вернуть сегодня в план" : "🌿 Сегодня выходной (цепочка сохранится)", async () => {
-          if (await change("POST", "/api/path/skip", {id: h.id, on: !off})) draw();
-        }));
+        if (h.kind === "count") {   // seven days with the amounts: easy to see what a normal day looks like
+          const bars = el("div", "p-b7");
+          for (let i = -6; i <= 0; i++) {
+            const iso = shiftIso(data.today, i), v = valueOn(h, iso);
+            const col = button("p-b7col" + (iso === day ? " pick" : "") + (doneOn(h, iso) ? " done" : ""), "", () => { day = iso; haptic("tap"); draw(); });
+            const stem = el("div", "p-b7stem"), fill = el("i");
+            fill.style.height = Math.min(100, v / h.target * 100) + "%"; stem.append(fill);
+            col.append(el("small", "", v ? short(v) : "·"), stem, el("span", "", WEEK[weekday(iso)]));
+            bars.append(col);
+          }
+          box.append(el("div", "label", "Последние 7 дней"), bars);
+        }
 
-        const cal = el("div", "p-cal"); cal.style.setProperty("--c", h.color);
+        const cal = el("div", "p-cal");
         for (const d of WEEK) cal.append(el("span", "p-wd", d));
         const wd = weekday(data.today);
         for (let i = -wd - 28; i <= 6 - wd; i++) {
-          const iso = shiftIso(data.today, i), done = doneOn(h, iso);
-          const b = button("p-day" + (done ? " done" : "") + (offOn(h, iso) ? " off" : "") + (i === 0 ? " today" : "") + (planned(h, iso) ? "" : " rest"),
-            String(Number(iso.slice(8))), async () => {
-              if (await change("POST", "/api/path/mark", {id: h.id, day: iso, value: done ? 0 : need(h)})) draw();
-            });
+          const iso = shiftIso(data.today, i), part = h.kind === "count" && valueOn(h, iso) && !doneOn(h, iso);
+          const b = button("p-day" + (doneOn(h, iso) ? " done" : "") + (part ? " part" : "") + (offOn(h, iso) ? " off" : "") + (i === 0 ? " today" : "") +
+            (iso === day ? " pick" : "") + (planned(h, iso) ? "" : " rest"), String(Number(iso.slice(8))), () => { day = iso; haptic("tap"); draw(); });
           b.disabled = i > 0 || i < -34;
           cal.append(b);
         }
-        sh.append(el("div", "label", "Пять недель (нажмите на день, чтобы исправить)"), cal);
+        box.append(el("div", "label", "Пять недель"), cal, el("div", "hint", "Нажмите на день, чтобы посмотреть или исправить его вверху."));
 
-        if (h.kind === "count") {
-          const value = input("number", valueOn(h, data.today) || "", {min: 0, step: "any", inputmode: "decimal"});
-          const target = input("number", h.target, {min: 1, step: "any", inputmode: "decimal"});
-          sh.append(field("Сегодня, " + h.unit, value), field("Цель на день, " + h.unit, target),
-            button("btn", "Сохранить", async () => {
-              if (!await change("PATCH", "/api/path/habit", {id: h.id, target: Number(target.value)})) return;
-              if (await change("POST", "/api/path/mark", {id: h.id, value: Number(value.value || 0)})) draw();
-            }));
-        }
-        if (h.kind === "week") {
-          const target = input("number", h.target, {min: 1, max: 7, inputmode: "numeric"});
-          target.onchange = () => patch(h, {target: Number(target.value)});
-          sh.append(field("Сколько раз в неделю", target));
-        }
-
-        sh.append(el("div", "label", "⏰ Напоминания"));
-        const times = el("div", "p-chips");
-        for (const t of h.times) times.append(button("p-chip on", t + "  ✕", () => patch(h, {times: h.times.filter(x => x !== t)})));
-        if (!h.times.length && !h.every) times.append(el("span", "muted", "Времени пока нет"));
-        const at = input("time", "09:00"), add = el("div", "p-addtime");
-        add.append(at, button("p-chip", "➕ Добавить время", () => {
-          if (!at.value) return at.focus();
-          if (h.times.length >= 6) return toast("Не больше шести");
-          patch(h, {times: [...h.times, at.value]});
+        if (h.kind !== "check") box.append(fold("goal", "🎯 Цель", h.kind === "week" ? plain(h.target) + " в неделю" : plain(h.target) + " " + h.unit, () => {
+          const target = input("number", h.target, h.kind === "week" ? {min: 1, max: 7, inputmode: "numeric"} : {min: 1, step: "any", inputmode: "decimal"});
+          return [field(h.kind === "week" ? "Сколько раз в неделю" : "Цель на день, " + h.unit, target),
+            button("btn", "Сохранить цель", () => Number(target.value) > 0 ? patch(h, {target: Number(target.value)}) : target.focus()),
+            el("div", "hint", "Новая цель считается и для прошлых дней: дни, где не дотянули до неё, перестанут быть «сделано».")];
         }));
-        sh.append(times, add);
-        const every = el("select");
-        for (const [v, t] of EVERY) { const o = el("option", "", t); o.value = v; o.selected = v === h.every; every.append(o); }
-        every.onchange = () => patch(h, {every: Number(every.value)});
-        sh.append(field("Повторять в течение дня", every));
-        if (h.every) {
-          const from = input("time", h.start), to = input("time", h.finish), pair = el("div", "p-pair");
-          from.onchange = () => from.value && patch(h, {start: from.value});
-          to.onchange = () => to.value && patch(h, {finish: to.value});
-          pair.append(field("С", from), field("До", to)); sh.append(pair);
-        }
-        sh.append(el("div", "hint", "Напоминание приходит, только пока привычка на сегодня не выполнена."));
 
-        sh.append(el("div", "label", "Дни недели"));
-        const days = el("div", "p-days");
-        WEEK.forEach((d, i) => days.append(button(h.days[i] === "1" ? "on" : "", d, () => {
-          const next = h.days.slice(0, i) + (h.days[i] === "1" ? "0" : "1") + h.days.slice(i + 1);
-          if (next.includes("1")) patch(h, {days: next});
-        })));
-        sh.append(days, el("div", "label", "Время суток"));
-        const parts = el("div", "p-chips");
-        for (const [k, t] of Object.entries(data.parts)) parts.append(button("p-chip" + (h.part === k ? " on" : ""), t, () => patch(h, {part: k})));
-        sh.append(parts, el("div", "label", "Цвет"));
-        const colors = el("div", "p-colors");
-        for (const c of data.colors) {
-          const b = button(h.color === c ? "on" : "", "", () => patch(h, {color: c}));
-          b.style.background = c; b.setAttribute("aria-label", "цвет " + c); colors.append(b);
-        }
-        sh.append(colors);
+        box.append(fold("remind", "⏰ Напоминания", h.every ? "каждые " + h.every + " мин" : h.times.length ? h.times.join(", ") : "нет", () => {
+          const times = el("div", "p-chips");
+          for (const t of h.times) times.append(button("p-chip on", t + "  ✕", () => patch(h, {times: h.times.filter(x => x !== t)})));
+          if (!h.times.length && !h.every) times.append(el("span", "muted", "Времени пока нет"));
+          const at = input("time", "09:00"), add = el("div", "p-addtime");
+          add.append(at, button("p-chip", "➕ Добавить время", () => {
+            if (!at.value) return at.focus();
+            if (h.times.length >= 6) return toast("Не больше шести");
+            patch(h, {times: [...h.times, at.value]});
+          }));
+          const every = el("select");
+          for (const [v, t] of EVERY) { const o = el("option", "", t); o.value = v; o.selected = v === h.every; every.append(o); }
+          every.onchange = () => patch(h, {every: Number(every.value)});
+          const out = [times, add, field("Повторять в течение дня", every)];
+          if (h.every) {
+            const from = input("time", h.start), to = input("time", h.finish), pair = el("div", "p-pair");
+            from.onchange = () => from.value && patch(h, {start: from.value});
+            to.onchange = () => to.value && patch(h, {finish: to.value});
+            pair.append(field("С", from), field("До", to)); out.push(pair);
+          }
+          out.push(el("div", "hint", "Напоминание приходит, только пока привычка на сегодня не выполнена."));
+          return out;
+        }));
 
-        if (h.money) {
+        box.append(fold("plan", "📅 Расписание", daysText(h.days) + " · " + (data.parts[h.part] || "").replace(/^\S+\s/, "").toLowerCase(), () => {
+          const days = el("div", "p-days");
+          WEEK.forEach((d, i) => days.append(button(h.days[i] === "1" ? "on" : "", d, () => {
+            const next = h.days.slice(0, i) + (h.days[i] === "1" ? "0" : "1") + h.days.slice(i + 1);
+            if (next.includes("1")) patch(h, {days: next});
+          })));
+          const parts = el("div", "p-chips");
+          for (const [k, t] of Object.entries(data.parts)) parts.append(button("p-chip" + (h.part === k ? " on" : ""), t, () => patch(h, {part: k})));
+          return [el("div", "label", "Дни недели"), days, el("div", "label", "Где показывать"), parts];
+        }));
+
+        box.append(fold("look", "🎨 Вид", h.slug ? "цвет" : "название и цвет", () => {
+          const colors = el("div", "p-colors"), out = [];
+          if (!h.slug) {
+            const name = input("text", h.name, {maxlength: 40});
+            name.onchange = () => name.value.trim() && patch(h, {name: name.value.trim()});
+            out.push(field("Название", name));
+          }
+          for (const c of data.colors) {
+            const b = button(h.color === c ? "on" : "", "", () => patch(h, {color: c}));
+            b.style.background = c; b.setAttribute("aria-label", "цвет " + c); colors.append(b);
+          }
+          return [...out, colors];
+        }));
+
+        if (h.money) box.append(fold("money", "💰 Деньги", h.price ? money(h.price) + " за день" : "не задано", () => {
           const price = input("number", h.price || "", {min: 0, step: "any", inputmode: "decimal", placeholder: "0"});
           price.onchange = () => patch(h, {price: Number(price.value || 0)});
-          sh.append(field("Сколько бережёт один такой день, " + data.symbol, price));
-          if (h.saved) sh.append(el("div", "hint", "Уже сбережено: " + money(h.saved)));
-        }
-        if (!h.slug) {
-          const name = input("text", h.name, {maxlength: 40});
-          name.onchange = () => name.value.trim() && patch(h, {name: name.value.trim()});
-          sh.append(field("Название", name));
-        }
-        sh.append(button("btn ghost", "Убрать привычку", async () => {
+          const out = [field("Сколько бережёт один такой день, " + data.symbol, price)];
+          if (h.saved) out.push(el("div", "hint", "Уже сбережено: " + money(h.saved)));
+          return out;
+        }));
+
+        box.append(button("btn ghost", "Убрать привычку", async function () {
+          if (this.dataset.sure !== "1") { this.dataset.sure = "1"; this.textContent = "Точно убрать? Нажмите ещё раз"; return; }
           if (await change("DELETE", "/api/path/habit?id=" + h.id)) { closeSheet(); toast("Убрана. Если вернёте, отметки сохранятся"); }
         }), button("btn ghost", "Закрыть", closeSheet));
         sh.scrollTop = top;
       };
+      sh.replaceChildren(el("div", "grab"), box);
       draw();
     });
   }

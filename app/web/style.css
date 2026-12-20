@@ -741,3 +741,44 @@ body.p-on { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
 .t-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 3px; color: var(--hint); font-size: 12.5px; }
 .t-time { color: var(--accent); font-weight: 700; }
 .t-row.done .d-body { text-decoration: line-through; opacity: .55; }
+
+/* one habit: today's amount on top, settings folded below */
+.p-habithead { margin: 2px 0 10px; }
+.p-habithead .p-sub { margin-top: 3px; }
+.p-today { background: var(--card); border-radius: 20px; padding: 14px; border: 1px solid transparent; box-shadow: inset 0 0 0 1.5px var(--c); }
+.p-todayhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 15px; }
+.p-todayhead .p-chip { padding: 5px 10px; font-size: 13px; }
+.p-todaytop { display: flex; align-items: center; gap: 14px; }
+.p-todaytop .p-ring .fill { stroke: var(--c); }
+.p-todaytext { flex: 1; min-width: 0; }
+.p-big2 { font-size: 34px; font-weight: 700; line-height: 1.1; }
+.p-quick { margin: 12px 0 6px; }
+.p-quick .p-chip { font-size: 16px; padding: 10px 16px; font-weight: 600; }
+.p-today .p-addtime { margin: 6px 0 4px; }
+.p-today .btn { margin-top: 10px; }
+.p-today .btn.ghost { background: rgba(128,128,128,.12); box-shadow: none; border: 0; font-weight: 500; font-size: 14px; padding: 10px; }
+.p-bigbtn { background: var(--c); color: #fff; font-size: 16px; padding: 16px; }
+.p-bigbtn.is-done { background: rgba(128,128,128,.16); color: var(--text); box-shadow: none; }
+.p-autoinfo { font-size: 14px; line-height: 1.4; }
+.p-wk { margin: 10px 0 4px; }
+.p-wk button { height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.p-wk button span { font-size: 11px; opacity: .8; }
+.p-wk button.on { background: var(--c); color: #fff; }
+.p-wk button:disabled { opacity: .35; }
+.p-b7 { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; background: var(--card); border-radius: 16px; padding: 10px 6px; }
+.p-b7col { border: 0; background: none; padding: 2px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text); border-radius: 10px; }
+.p-b7col small { font-size: 10.5px; color: var(--hint); min-height: 13px; }
+.p-b7col span { font-size: 11px; color: var(--hint); }
+.p-b7stem { width: 14px; height: 56px; border-radius: 7px; background: rgba(128,128,128,.2); display: flex; align-items: flex-end; overflow: hidden; }
+.p-b7stem i { display: block; width: 100%; background: var(--c); border-radius: 7px; min-height: 0; }
+.p-b7col.done .p-b7stem i { background: var(--c); }
+.p-b7col.pick { background: rgba(128,128,128,.16); }
+.p-day.pick { outline: 2px solid var(--text); outline-offset: -2px; }
+.p-day.part { background: color-mix(in srgb, var(--c) 32%, var(--card)); }
+.p-fold { background: var(--card); border-radius: 16px; margin-top: 8px; overflow: hidden; }
+.p-foldhead { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 0; background: none; color: var(--text); padding: 14px; font-size: 15px; font-weight: 600; text-align: left; }
+.p-foldhead .muted { font-weight: 400; font-size: 13px; text-align: right; }
+.p-foldbody { padding: 0 14px 14px; }
+.p-foldbody .label { margin: 12px 2px 8px; font-size: 13px; font-weight: 500; color: var(--hint); }
+.p-plus { flex: none; min-width: 52px; height: 34px; padding: 0 10px; border-radius: 17px; border: 1.5px solid var(--c); background: none; color: var(--c); font-size: 13.5px; font-weight: 600; }
+.p-habit .label { margin: 18px 2px 8px; }
